@@ -110,6 +110,8 @@ On a single node the will arrived in all five tries (inputs 2/2, 2/2, 2/5, 1/5 a
 
 Diagnosis. `clusterWill` clamps the delay to the session expiry (`broker/clusterlive.go:466`), so the will is due at the same moment the session ends. `finish` writes the session record with that expiry as its key TTL (`broker/clustersession.go:1351`, `Sessions.Expire` at `:1638`) and schedules the will for `willAt + delay` (`:1379`). When the timer fires, `tryFire` reads the key and treats `tether.ErrNotFound` as "the session came back and cancelled the will" (`broker/clusterlive.go:1029`), so it quietly drops it. A temporary log line (reverted, not in the commit) in that branch printed `session key gone` at the moment each lost will was due, so the key had already expired by then. The TTL and the timer are racing at the same second, and the key wins more often than not. A key that outlives the will delay by a margin, or a key-expiry marker that publishes the will, would close it. Not fixed here.
 
+Fixed later on 2 November 2026 in `f073d7e`, after this run. A key that holds a delayed will now lives until the will is due plus twice the time it takes to declare a silent node dead, so the key is still there when the timer fires. `TestDelayedWillAtSessionExpiry` and `TestDeadNodeDelayedWillAtSessionExpiry` in `broker/clusterlive_test.go` cover it. The suite hasn't been rerun since, so the tables above still show the failure.
+
 ### QoS 1 and 2 deliveries stalled for 21 seconds in a cell (not reproduced)
 
 Test: `test_user_properties` (5.0), cell run after `test_dollar_topics`. We saw it twice and then could not make it happen again in six tries, with the same two tests and with a raw-socket probe that sends SUBSCRIBE, a QoS 1 PUBLISH and a QoS 2 PUBLISH in one write.

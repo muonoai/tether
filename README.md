@@ -444,11 +444,15 @@ In your own app the `tether:` block goes under `extensions.tether` (or a top-lev
 
 Everything in [Why Tether?](#why-tether) works on one node and in a cell. What isn't there yet:
 
-- More than one cell. A cell is one NATS deployment; spreading tenants over several cells comes later. Inside a cell, `max_sessions` still counts per node.
+- More than one cell. A cell is one NATS deployment; spreading tenants over several cells comes later.
+- `max_sessions` across a cell. Connection and rate limits already cover the whole cell, but `max_sessions` still counts per node.
 - Per-tenant caps on retained messages and subscriptions. A tenant can hold as many of either as its devices' grants allow, bounded only by the packet and topic limits.
+- A cell view in the dashboard. `overview.stats` reports one node at a time, and there's no page yet for the cell's nodes, its live rates or how much of its quota a tenant is using.
 - Webhooks, outbound bridges, client certificate auth and MQTT 5 re-authentication.
 
-We haven't run the Eclipse Paho interoperability suite against Tether yet. What we know about protocol behaviour comes from Tether's own tests, which run paho.mqtt.golang (3.1.1) and paho.golang (5.0) clients against a real broker. Those cover what Tether changes. They don't cover the corners of MQTT that mochi handles on its own.
+We ran the Eclipse Paho interoperability suite against one node and against a three-node cell on 2 November 2026. MQTT 3.1.1 passed 8 of 10 tests on both. MQTT 5.0 passed 19 of 27 on one node and 22 of 27 in the cell. The one Tether bug it found, a delayed will that went missing in a cell, was fixed the same day, though we haven't rerun the suite since. Every other failure comes from the test harness, the suite's own Python client, mochi, or one of two things Tether doesn't do: a server keep alive, and topic aliases, which stay off so a client can't name a topic the ACL never checked. [`interop/RESULTS.md`](interop/RESULTS.md) goes through them test by test, and [`interop/README.md`](interop/README.md) shows you how to run it yourself.
+
+The chaos suite and the bench both run a cell on one machine. In the chaos suite a persistent session loses no acknowledged message when you `kill -9` a broker or a NATS server, or cut a node off from NATS. The design's target of a million connections on ten nodes needs several machines, though, and we haven't measured it yet.
 
 ## Documentation
 
