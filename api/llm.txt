@@ -1,6 +1,6 @@
 # tether/api
 
-Import: github.com/xraph/tether/api
+Import: github.com/muonoai/tether/api
 
 Tether's REST layer on Forge routers: an admin API and one public endpoint, POST /v1/publish. Typed Forge handlers over `service`, `perm`, `broker`, `auth`, `acl` and `limits`.
 

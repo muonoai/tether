@@ -7,11 +7,11 @@ import (
 
 	"github.com/xraph/forge"
 
-	"github.com/xraph/tether"
-	"github.com/xraph/tether/audit"
-	"github.com/xraph/tether/id"
-	"github.com/xraph/tether/service"
-	"github.com/xraph/tether/tenant"
+	"github.com/muonoai/tether"
+	"github.com/muonoai/tether/audit"
+	"github.com/muonoai/tether/id"
+	"github.com/muonoai/tether/service"
+	"github.com/muonoai/tether/tenant"
 )
 
 // createTenantRequest is the body of POST /v1/tenants.

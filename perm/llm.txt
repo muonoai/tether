@@ -1,6 +1,6 @@
 # tether/perm
 
-Import: github.com/xraph/tether/perm
+Import: github.com/muonoai/tether/perm
 
 Manages a tenant's roles and their MQTT topic grants in warden role metadata (create, list, delete a role; read and replace its grants). Imports warden, acl, auth, scope, tenant, topic and the root package; it does not import broker (a test asserts `*Loader` satisfies `broker.PermLoader`).
 

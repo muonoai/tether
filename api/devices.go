@@ -10,10 +10,10 @@ import (
 
 	"github.com/xraph/forge"
 
-	"github.com/xraph/tether"
-	"github.com/xraph/tether/audit"
-	"github.com/xraph/tether/device"
-	"github.com/xraph/tether/service"
+	"github.com/muonoai/tether"
+	"github.com/muonoai/tether/audit"
+	"github.com/muonoai/tether/device"
+	"github.com/muonoai/tether/service"
 )
 
 // optionalBodyLimit caps the optional JSON bodies of rotate and revoke.

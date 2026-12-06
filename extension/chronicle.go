@@ -8,7 +8,7 @@ import (
 	"github.com/xraph/chronicle"
 	chronicleaudit "github.com/xraph/chronicle/audit"
 
-	"github.com/xraph/tether/audit"
+	"github.com/muonoai/tether/audit"
 )
 
 // auditCategory is the chronicle category of every Tether event.

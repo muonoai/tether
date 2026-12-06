@@ -28,12 +28,12 @@ import (
 	wardenext "github.com/xraph/warden/extension"
 	"github.com/xraph/warden/role"
 
-	"github.com/xraph/tether/broker"
-	"github.com/xraph/tether/extension"
-	"github.com/xraph/tether/scope"
-	"github.com/xraph/tether/store/memory"
-	"github.com/xraph/tether/store/sqlite"
-	"github.com/xraph/tether/tenant"
+	"github.com/muonoai/tether/broker"
+	"github.com/muonoai/tether/extension"
+	"github.com/muonoai/tether/scope"
+	"github.com/muonoai/tether/store/memory"
+	"github.com/muonoai/tether/store/sqlite"
+	"github.com/muonoai/tether/tenant"
 )
 
 // waitTimeout bounds every wait. Nothing sleeps: tests wait on channels.

@@ -11,8 +11,8 @@ import (
 
 	"github.com/nats-io/nats.go/jetstream"
 
-	"github.com/xraph/tether"
-	"github.com/xraph/tether/subject"
+	"github.com/muonoai/tether"
+	"github.com/muonoai/tether/subject"
 )
 
 // Replay hands fn every message of tenant with a sequence in [fromSeq, toSeq],

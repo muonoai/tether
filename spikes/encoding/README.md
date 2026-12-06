@@ -13,4 +13,4 @@ GOWORK=off go test -run '^$' -fuzz '^FuzzRoundTrip$' -fuzztime 2m .
 
 Fuzz targets: `FuzzRoundTrip`, `FuzzKVKeySafe`, `FuzzSubjectValid`, `FuzzWildcardEquivalence`, `FuzzDecodeCanonical`.
 
-`go.mod` replaces `github.com/xraph/tether` with `../..` so the equivalence fuzz uses tether's own `topic.Match` and `topic.Valid` as the MQTT reference.
+`go.mod` replaces `github.com/muonoai/tether` with `../..` so the equivalence fuzz uses tether's own `topic.Match` and `topic.Valid` as the MQTT reference.

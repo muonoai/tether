@@ -23,9 +23,9 @@ import (
 	"github.com/xraph/vessel"
 	wardenext "github.com/xraph/warden/extension"
 
-	"github.com/xraph/tether"
-	"github.com/xraph/tether/cluster"
-	"github.com/xraph/tether/extension"
+	"github.com/muonoai/tether"
+	"github.com/muonoai/tether/cluster"
+	"github.com/muonoai/tether/extension"
 )
 
 // Defaults for the keys this binary adds on top of the extension's config.

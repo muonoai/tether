@@ -14,12 +14,12 @@ import (
 	"github.com/xraph/ledger"
 	"github.com/xraph/vessel"
 
-	"github.com/xraph/tether"
-	"github.com/xraph/tether/audit"
-	"github.com/xraph/tether/broker"
-	"github.com/xraph/tether/id"
-	"github.com/xraph/tether/metering"
-	"github.com/xraph/tether/service"
+	"github.com/muonoai/tether"
+	"github.com/muonoai/tether/audit"
+	"github.com/muonoai/tether/broker"
+	"github.com/muonoai/tether/id"
+	"github.com/muonoai/tether/metering"
+	"github.com/muonoai/tether/service"
 )
 
 var (

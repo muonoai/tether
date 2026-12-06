@@ -18,8 +18,8 @@ import (
 	mqtt "github.com/mochi-mqtt/server/v2"
 	"github.com/mochi-mqtt/server/v2/packets"
 
-	"github.com/xraph/tether"
-	"github.com/xraph/tether/cluster"
+	"github.com/muonoai/tether"
+	"github.com/muonoai/tether/cluster"
 )
 
 // QoS 1 and 2 in cluster mode (spike 1, async ack).

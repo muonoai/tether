@@ -29,12 +29,12 @@ import (
 	wid "github.com/xraph/warden/id"
 	"github.com/xraph/warden/role"
 
-	"github.com/xraph/tether"
-	"github.com/xraph/tether/acl"
-	"github.com/xraph/tether/auth"
-	"github.com/xraph/tether/scope"
-	"github.com/xraph/tether/tenant"
-	"github.com/xraph/tether/topic"
+	"github.com/muonoai/tether"
+	"github.com/muonoai/tether/acl"
+	"github.com/muonoai/tether/auth"
+	"github.com/muonoai/tether/scope"
+	"github.com/muonoai/tether/tenant"
+	"github.com/muonoai/tether/topic"
 )
 
 // MetadataKey is the role metadata key that holds the topic grants.

@@ -9,7 +9,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/xraph/tether/cluster"
+	"github.com/muonoai/tether/cluster"
 )
 
 // --node-id and TETHER_NODE_ID name the node (the flag first, then the

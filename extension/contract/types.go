@@ -5,11 +5,11 @@ import (
 	"math"
 	"time"
 
-	"github.com/xraph/tether"
-	"github.com/xraph/tether/broker"
-	"github.com/xraph/tether/device"
-	"github.com/xraph/tether/perm"
-	"github.com/xraph/tether/tenant"
+	"github.com/muonoai/tether"
+	"github.com/muonoai/tether/broker"
+	"github.com/muonoai/tether/device"
+	"github.com/muonoai/tether/perm"
+	"github.com/muonoai/tether/tenant"
 )
 
 // The types in this file are the wire shapes of the intents. The React

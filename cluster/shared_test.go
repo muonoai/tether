@@ -11,8 +11,8 @@ import (
 
 	"github.com/nats-io/nats.go/jetstream"
 
-	"github.com/xraph/tether"
-	"github.com/xraph/tether/cluster/clustertest"
+	"github.com/muonoai/tether"
+	"github.com/muonoai/tether/cluster/clustertest"
 )
 
 // sharedNode is one node of a shared subscription test: its connection, log,

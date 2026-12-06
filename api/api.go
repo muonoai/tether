@@ -13,12 +13,12 @@ import (
 	"github.com/xraph/forge"
 	forgeauth "github.com/xraph/forge/extensions/auth"
 
-	"github.com/xraph/tether/audit"
-	"github.com/xraph/tether/auth"
-	"github.com/xraph/tether/broker"
-	"github.com/xraph/tether/limits"
-	"github.com/xraph/tether/perm"
-	"github.com/xraph/tether/service"
+	"github.com/muonoai/tether/audit"
+	"github.com/muonoai/tether/auth"
+	"github.com/muonoai/tether/broker"
+	"github.com/muonoai/tether/limits"
+	"github.com/muonoai/tether/perm"
+	"github.com/muonoai/tether/service"
 )
 
 const (

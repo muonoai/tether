@@ -1,6 +1,6 @@
 # cmd/tether
 
-The standalone Tether server: `go install github.com/xraph/tether/cmd/tether@latest`, or `go build ./cmd/tether`.
+The standalone Tether server: `go install github.com/muonoai/tether/cmd/tether@latest`, or `go build ./cmd/tether`.
 
 It builds a Forge app with a grove database (SQLite by default, PostgreSQL by config) in the container, keysmith (`ext.Keysmith(keysmithext.WithDisableRoutes())`), warden (`ext.Warden(wardenext.WithDisableRoutes())`), ledger and chronicle when the config needs them (`productExtensions`, below), the Tether extension and the Forge dashboard extension, then calls `app.Run()`, which shuts down on SIGINT and SIGTERM.
 

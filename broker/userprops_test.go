@@ -8,9 +8,9 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/xraph/tether/acl"
-	"github.com/xraph/tether/auth"
-	"github.com/xraph/tether/tenant"
+	"github.com/muonoai/tether/acl"
+	"github.com/muonoai/tether/auth"
+	"github.com/muonoai/tether/tenant"
 )
 
 // User properties on a PUBLISH reach a 5.0 subscriber whatever it asked for in

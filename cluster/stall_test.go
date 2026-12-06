@@ -14,8 +14,8 @@ import (
 
 	"github.com/nats-io/nats.go/jetstream"
 
-	"github.com/xraph/tether/cluster/clustertest"
-	"github.com/xraph/tether/subject"
+	"github.com/muonoai/tether/cluster/clustertest"
+	"github.com/muonoai/tether/subject"
 )
 
 // errCodeConsumerOffline is JetStream's "consumer is offline" (10119).

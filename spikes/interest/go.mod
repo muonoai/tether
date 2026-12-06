@@ -1,4 +1,4 @@
-module github.com/xraph/tether/spikes/interest
+module github.com/muonoai/tether/spikes/interest
 
 go 1.26.0
 

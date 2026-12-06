@@ -21,7 +21,7 @@ import (
 	"github.com/xraph/ledger/types"
 	"github.com/xraph/vessel"
 
-	"github.com/xraph/tether/audit"
+	"github.com/muonoai/tether/audit"
 )
 
 // productYAML turns metering, entitlements and audit on, the way an operator

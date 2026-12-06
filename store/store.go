@@ -4,8 +4,8 @@ package store
 import (
 	"context"
 
-	"github.com/xraph/tether/device"
-	"github.com/xraph/tether/tenant"
+	"github.com/muonoai/tether/device"
+	"github.com/muonoai/tether/tenant"
 )
 
 // Store composes the tenant and device stores with lifecycle methods.

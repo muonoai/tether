@@ -22,14 +22,14 @@ import (
 	"github.com/xraph/warden/role"
 	wmemory "github.com/xraph/warden/store/memory"
 
-	"github.com/xraph/tether"
-	"github.com/xraph/tether/device"
-	"github.com/xraph/tether/id"
-	"github.com/xraph/tether/scope"
-	"github.com/xraph/tether/service"
-	"github.com/xraph/tether/store"
-	"github.com/xraph/tether/store/memory"
-	"github.com/xraph/tether/tenant"
+	"github.com/muonoai/tether"
+	"github.com/muonoai/tether/device"
+	"github.com/muonoai/tether/id"
+	"github.com/muonoai/tether/scope"
+	"github.com/muonoai/tether/service"
+	"github.com/muonoai/tether/store"
+	"github.com/muonoai/tether/store/memory"
+	"github.com/muonoai/tether/tenant"
 )
 
 const (

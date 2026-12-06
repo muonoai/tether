@@ -23,10 +23,10 @@ import (
 	"github.com/mochi-mqtt/server/v2/listeners"
 	"github.com/mochi-mqtt/server/v2/packets"
 
-	"github.com/xraph/tether"
-	"github.com/xraph/tether/audit"
-	"github.com/xraph/tether/auth"
-	"github.com/xraph/tether/limits"
+	"github.com/muonoai/tether"
+	"github.com/muonoai/tether/audit"
+	"github.com/muonoai/tether/auth"
+	"github.com/muonoai/tether/limits"
 )
 
 // Deps are the broker's collaborators.

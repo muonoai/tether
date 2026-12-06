@@ -6,7 +6,7 @@ import (
 	"errors"
 	"time"
 
-	"github.com/xraph/tether/tenant"
+	"github.com/muonoai/tether/tenant"
 )
 
 // Errors an Authenticator returns. The broker matches them with errors.Is and

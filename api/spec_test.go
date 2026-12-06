@@ -13,13 +13,13 @@ import (
 	"github.com/xraph/warden"
 	wmemory "github.com/xraph/warden/store/memory"
 
-	"github.com/xraph/tether/api"
-	"github.com/xraph/tether/auth"
-	"github.com/xraph/tether/broker"
-	"github.com/xraph/tether/limits"
-	"github.com/xraph/tether/perm"
-	"github.com/xraph/tether/service"
-	"github.com/xraph/tether/store/memory"
+	"github.com/muonoai/tether/api"
+	"github.com/muonoai/tether/auth"
+	"github.com/muonoai/tether/broker"
+	"github.com/muonoai/tether/limits"
+	"github.com/muonoai/tether/perm"
+	"github.com/muonoai/tether/service"
+	"github.com/muonoai/tether/store/memory"
 )
 
 // Register mounts the documented routes and nothing else.

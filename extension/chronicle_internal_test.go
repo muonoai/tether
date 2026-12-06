@@ -10,9 +10,9 @@ import (
 	chroniclestore "github.com/xraph/chronicle/store"
 	"github.com/xraph/chronicle/store/memory"
 
-	"github.com/xraph/tether/audit"
-	"github.com/xraph/tether/id"
-	"github.com/xraph/tether/tenant"
+	"github.com/muonoai/tether/audit"
+	"github.com/muonoai/tether/id"
+	"github.com/muonoai/tether/tenant"
 )
 
 func TestChronicleSinkRecords(t *testing.T) {

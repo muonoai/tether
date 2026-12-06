@@ -5,8 +5,8 @@ import (
 
 	dashcontract "github.com/xraph/forge/extensions/dashboard/contract"
 
-	"github.com/xraph/tether/service"
-	"github.com/xraph/tether/tenant"
+	"github.com/muonoai/tether/service"
+	"github.com/muonoai/tether/tenant"
 )
 
 // tenantsListHandler is tenants.list: every tenant for an operator, and the

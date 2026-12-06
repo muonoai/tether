@@ -12,9 +12,9 @@ import (
 
 	"github.com/nats-io/nats.go"
 
-	"github.com/xraph/tether"
-	"github.com/xraph/tether/cluster/clustertest"
-	"github.com/xraph/tether/subject"
+	"github.com/muonoai/tether"
+	"github.com/muonoai/tether/cluster/clustertest"
+	"github.com/muonoai/tether/subject"
 )
 
 type routed struct {

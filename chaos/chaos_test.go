@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/xraph/tether/cluster"
+	"github.com/muonoai/tether/cluster"
 )
 
 // TestMain lets the test binary serve as its own child processes: a

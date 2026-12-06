@@ -1,6 +1,6 @@
 # tether/tenant
 
-Import: github.com/xraph/tether/tenant
+Import: github.com/muonoai/tether/tenant
 
 Tenant model and store interface. Imports only `id`, so the root package can import it without a cycle.
 

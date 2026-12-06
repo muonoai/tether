@@ -7,7 +7,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/xraph/tether"
+	"github.com/muonoai/tether"
 )
 
 func TestVersion(t *testing.T) {

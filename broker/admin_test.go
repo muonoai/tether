@@ -19,11 +19,11 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/xraph/tether"
-	"github.com/xraph/tether/acl"
-	"github.com/xraph/tether/auth"
-	"github.com/xraph/tether/tenant"
-	"github.com/xraph/tether/topic"
+	"github.com/muonoai/tether"
+	"github.com/muonoai/tether/acl"
+	"github.com/muonoai/tether/auth"
+	"github.com/muonoai/tether/tenant"
+	"github.com/muonoai/tether/topic"
 )
 
 // mutablePerms is a PermLoader keyed by username whose answers tests change

@@ -1,4 +1,4 @@
-module github.com/xraph/tether/spikes/jetstream
+module github.com/muonoai/tether/spikes/jetstream
 
 go 1.26.0
 

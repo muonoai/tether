@@ -12,11 +12,11 @@ import (
 	dashcontract "github.com/xraph/forge/extensions/dashboard/contract"
 	"github.com/xraph/forge/extensions/dashboard/contract/loader"
 
-	"github.com/xraph/tether/acl"
-	"github.com/xraph/tether/id"
-	"github.com/xraph/tether/perm"
-	"github.com/xraph/tether/service"
-	"github.com/xraph/tether/tenant"
+	"github.com/muonoai/tether/acl"
+	"github.com/muonoai/tether/id"
+	"github.com/muonoai/tether/perm"
+	"github.com/muonoai/tether/service"
+	"github.com/muonoai/tether/tenant"
 )
 
 // scopedFixture is two tenants, acme and beta, with a device and a role in

@@ -4,7 +4,7 @@ import (
 	"regexp"
 	"strings"
 
-	"github.com/xraph/tether/topic"
+	"github.com/muonoai/tether/topic"
 )
 
 // tenantID is a TypeID-shaped tenant, as the broker uses.

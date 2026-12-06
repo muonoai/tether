@@ -6,8 +6,8 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/xraph/tether"
-	"github.com/xraph/tether/topic"
+	"github.com/muonoai/tether"
+	"github.com/muonoai/tether/topic"
 )
 
 func TestNamespaceStrip(t *testing.T) {

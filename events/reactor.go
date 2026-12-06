@@ -11,8 +11,8 @@ import (
 	"github.com/mochi-mqtt/server/v2/packets"
 	"github.com/xraph/warden"
 
-	"github.com/xraph/tether"
-	"github.com/xraph/tether/cluster"
+	"github.com/muonoai/tether"
+	"github.com/muonoai/tether/cluster"
 )
 
 // BrokerControl is the part of *broker.Broker the reactor drives.

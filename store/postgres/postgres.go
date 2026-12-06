@@ -20,11 +20,11 @@ import (
 	// that only imports this package should not have to know that.
 	_ "github.com/xraph/grove/drivers/pgdriver/pgmigrate"
 
-	"github.com/xraph/tether"
-	"github.com/xraph/tether/device"
-	"github.com/xraph/tether/id"
-	"github.com/xraph/tether/store"
-	"github.com/xraph/tether/tenant"
+	"github.com/muonoai/tether"
+	"github.com/muonoai/tether/device"
+	"github.com/muonoai/tether/id"
+	"github.com/muonoai/tether/store"
+	"github.com/muonoai/tether/tenant"
 )
 
 var _ store.Store = (*Store)(nil)

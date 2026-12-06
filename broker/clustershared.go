@@ -13,9 +13,9 @@ import (
 	mqtt "github.com/mochi-mqtt/server/v2"
 	"github.com/mochi-mqtt/server/v2/packets"
 
-	"github.com/xraph/tether/cluster"
-	"github.com/xraph/tether/subject"
-	"github.com/xraph/tether/topic"
+	"github.com/muonoai/tether/cluster"
+	"github.com/muonoai/tether/subject"
+	"github.com/muonoai/tether/topic"
 )
 
 // Shared subscriptions in cluster mode (spec "Shared subscriptions", rulings

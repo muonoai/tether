@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/xraph/tether"
-	"github.com/xraph/tether/cluster/clustertest"
+	"github.com/muonoai/tether"
+	"github.com/muonoai/tether/cluster/clustertest"
 )
 
 // startControls returns one started-later Control per node on a three-server

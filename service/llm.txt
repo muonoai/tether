@@ -1,6 +1,6 @@
 # tether/service
 
-Import: github.com/xraph/tether/service
+Import: github.com/muonoai/tether/service
 
 Tenant and device management.
 

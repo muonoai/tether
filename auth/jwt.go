@@ -12,7 +12,7 @@ import (
 
 	"github.com/golang-jwt/jwt/v5"
 
-	"github.com/xraph/tether"
+	"github.com/muonoai/tether"
 )
 
 const (

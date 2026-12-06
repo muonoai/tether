@@ -5,7 +5,7 @@ import (
 
 	dashcontract "github.com/xraph/forge/extensions/dashboard/contract"
 
-	"github.com/xraph/tether/topic"
+	"github.com/muonoai/tether/topic"
 )
 
 // retainedFilterDefault lists every retained message of the tenant except

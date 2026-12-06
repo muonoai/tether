@@ -20,7 +20,7 @@ import (
 	keysmithext "github.com/xraph/keysmith/extension"
 	wardenext "github.com/xraph/warden/extension"
 
-	"github.com/xraph/tether/extension"
+	"github.com/muonoai/tether/extension"
 )
 
 // capabilitiesResponse is the shape the dashboard's discovery endpoint

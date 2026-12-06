@@ -1,6 +1,6 @@
 # tether/scope
 
-Import: github.com/xraph/tether/scope
+Import: github.com/muonoai/tether/scope
 
 `With(ctx, appID, tenantID string) context.Context` puts the pair on the context in all three places the libraries Tether calls read it: `keysmith.WithTenant`, `warden.WithTenant` and `forge.WithScope(ctx, forge.NewOrgScope(appID, tenantID))` (replacing any forge scope already there).
 

@@ -3,8 +3,8 @@ package broker
 import (
 	"context"
 
-	"github.com/xraph/tether/acl"
-	"github.com/xraph/tether/auth"
+	"github.com/muonoai/tether/acl"
+	"github.com/muonoai/tether/auth"
 )
 
 // PermLoader returns the topic grants of an authenticated identity. The broker

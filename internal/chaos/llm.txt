@@ -1,6 +1,6 @@
 # tether/internal/chaos
 
-Import: github.com/xraph/tether/internal/chaos (internal: Tether's own tests only)
+Import: github.com/muonoai/tether/internal/chaos (internal: Tether's own tests only)
 
 Fault injection for tests. Today that is a TCP proxy. It imports no testing package; tests call `t.Cleanup(p.Close)` themselves.
 

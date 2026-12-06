@@ -2,7 +2,7 @@
 
 Tether is a multi-tenant MQTT broker in the xraph forgery stack. You import it as a library, and a Forge extension (under `extension/`) mounts it in a Forge app. It embeds mochi-mqtt for the protocol, keysmith for device keys and warden for topic permissions. The design lives in `_project_files/TETHER-DESIGN.md`, and when this file and the design disagree, the design wins. Git ignores `_project_files/`, so a fresh clone doesn't have it: ask for a copy before you change anything the design covers.
 
-Module path: `github.com/xraph/tether`. One `go.mod` covers the repo. It's `go 1.26.0` with `toolchain go1.26.9`, and the license is MIT with Rex Raphael as the copyright holder, which is what every new package in the stack gets.
+Module path: `github.com/muonoai/tether`. One `go.mod` covers the repo. It's `go 1.26.0` with `toolchain go1.26.9`, and the license is MIT with Rex Raphael as the copyright holder, which is what every new package in the stack gets.
 
 ## Commands
 
@@ -13,7 +13,7 @@ GOWORK=off go test ./...                  # everything
 GOWORK=off go test -race -count=1 ./...   # what you want before a push
 GOWORK=off go vet ./...
 golangci-lint run ./...                   # v2, configured by .golangci.yml
-gofmt -s -w . && goimports -w -local github.com/xraph/tether .
+gofmt -s -w . && goimports -w -local github.com/muonoai/tether .
 GOWORK=off go mod tidy                    # CI fails if this changes go.mod or go.sum
 ```
 
@@ -79,7 +79,7 @@ The defaults, until a config says otherwise: the session expiry cap is 7 days, t
 
 ### Lint
 
-`.golangci.yml` is the relay config with the import prefix changed. It runs gosec, errorlint and errname among others, and gosec and errcheck are off in `_test.go` files. Group imports as standard library, third party, then `github.com/xraph/tether/...`.
+`.golangci.yml` is the relay config with the import prefix changed. It runs gosec, errorlint and errname among others, and gosec and errcheck are off in `_test.go` files. Group imports as standard library, third party, then `github.com/muonoai/tether/...`.
 
 ### Commits
 

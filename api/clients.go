@@ -6,9 +6,9 @@ import (
 
 	"github.com/xraph/forge"
 
-	"github.com/xraph/tether/audit"
-	"github.com/xraph/tether/broker"
-	"github.com/xraph/tether/topic"
+	"github.com/muonoai/tether/audit"
+	"github.com/muonoai/tether/broker"
+	"github.com/muonoai/tether/topic"
 )
 
 // retainedFilterDefault lists every retained message of the tenant except

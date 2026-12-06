@@ -6,8 +6,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/xraph/tether/id"
-	"github.com/xraph/tether/tenant"
+	"github.com/muonoai/tether/id"
+	"github.com/muonoai/tether/tenant"
 )
 
 func TestStaticAuthenticatesByUsername(t *testing.T) {

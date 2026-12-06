@@ -6,7 +6,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/xraph/tether/id"
+	"github.com/muonoai/tether/id"
 )
 
 func TestTenantIDRoundTrip(t *testing.T) {

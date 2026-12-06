@@ -13,7 +13,7 @@ import (
 	kmemory "github.com/xraph/keysmith/store/memory"
 	"github.com/xraph/warden"
 
-	"github.com/xraph/tether/scope"
+	"github.com/muonoai/tether/scope"
 )
 
 func TestWithSetsForgeScope(t *testing.T) {

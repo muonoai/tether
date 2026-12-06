@@ -38,9 +38,9 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
-	"github.com/xraph/tether/cluster"
-	faults "github.com/xraph/tether/internal/chaos"
-	"github.com/xraph/tether/subject"
+	"github.com/muonoai/tether/cluster"
+	faults "github.com/muonoai/tether/internal/chaos"
+	"github.com/muonoai/tether/subject"
 )
 
 // The cell's timings. They are short so a run takes minutes; README.md

@@ -1,6 +1,6 @@
 # tether/store/sqlite
 
-Import: github.com/xraph/tether/store/sqlite
+Import: github.com/muonoai/tether/store/sqlite
 
 `store.Store` on SQLite through Grove (modernc.org/sqlite, pure Go). Passes `store/storetest.Run` unchanged.
 

@@ -1,4 +1,4 @@
-module github.com/xraph/tether/spikes/mochi
+module github.com/muonoai/tether/spikes/mochi
 
 go 1.26.0
 

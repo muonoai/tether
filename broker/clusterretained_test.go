@@ -14,10 +14,10 @@ import (
 	"github.com/eclipse/paho.golang/paho"
 	"github.com/stretchr/testify/require"
 
-	"github.com/xraph/tether"
-	"github.com/xraph/tether/cluster"
-	"github.com/xraph/tether/subject"
-	"github.com/xraph/tether/topic"
+	"github.com/muonoai/tether"
+	"github.com/muonoai/tether/cluster"
+	"github.com/muonoai/tether/subject"
+	"github.com/muonoai/tether/topic"
 )
 
 // retMsg is a PUBLISH a retClient received, with its retain flag.

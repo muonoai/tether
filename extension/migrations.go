@@ -11,9 +11,9 @@ import (
 	"github.com/xraph/grove/migrate"
 	"github.com/xraph/vessel"
 
-	"github.com/xraph/tether/store"
-	"github.com/xraph/tether/store/postgres"
-	"github.com/xraph/tether/store/sqlite"
+	"github.com/muonoai/tether/store"
+	"github.com/muonoai/tether/store/postgres"
+	"github.com/muonoai/tether/store/sqlite"
 )
 
 var _ forge.MigratableExtension = (*Extension)(nil)

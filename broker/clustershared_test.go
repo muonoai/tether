@@ -15,10 +15,10 @@ import (
 	"github.com/eclipse/paho.golang/paho"
 	"github.com/stretchr/testify/require"
 
-	"github.com/xraph/tether/acl"
-	"github.com/xraph/tether/auth"
-	"github.com/xraph/tether/cluster"
-	"github.com/xraph/tether/tenant"
+	"github.com/muonoai/tether/acl"
+	"github.com/muonoai/tether/auth"
+	"github.com/muonoai/tether/cluster"
+	"github.com/muonoai/tether/tenant"
 )
 
 // collectShared counts the payloads c receives under prefix until want of them

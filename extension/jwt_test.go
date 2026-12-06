@@ -26,9 +26,9 @@ import (
 	wardenext "github.com/xraph/warden/extension"
 	wid "github.com/xraph/warden/id"
 
-	"github.com/xraph/tether/auth"
-	"github.com/xraph/tether/extension"
-	"github.com/xraph/tether/scope"
+	"github.com/muonoai/tether/auth"
+	"github.com/muonoai/tether/extension"
+	"github.com/muonoai/tether/scope"
 )
 
 const (

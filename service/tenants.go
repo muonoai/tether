@@ -7,10 +7,10 @@ import (
 	"sync"
 	"time"
 
-	"github.com/xraph/tether"
-	"github.com/xraph/tether/id"
-	"github.com/xraph/tether/store"
-	"github.com/xraph/tether/tenant"
+	"github.com/muonoai/tether"
+	"github.com/muonoai/tether/id"
+	"github.com/muonoai/tether/store"
+	"github.com/muonoai/tether/tenant"
 )
 
 // resolveTTL is how long ResolveTenant serves a tenant from memory.

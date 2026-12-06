@@ -10,11 +10,11 @@ import (
 	mqtt "github.com/mochi-mqtt/server/v2"
 	"github.com/mochi-mqtt/server/v2/packets"
 
-	"github.com/xraph/tether/acl"
-	"github.com/xraph/tether/auth"
-	"github.com/xraph/tether/id"
-	"github.com/xraph/tether/limits"
-	"github.com/xraph/tether/tenant"
+	"github.com/muonoai/tether/acl"
+	"github.com/muonoai/tether/auth"
+	"github.com/muonoai/tether/id"
+	"github.com/muonoai/tether/limits"
+	"github.com/muonoai/tether/tenant"
 )
 
 // clientState is what the broker knows about one live connection. It is

@@ -15,7 +15,7 @@ import (
 	"github.com/xraph/grove/drivers/pgdriver"
 	"github.com/xraph/grove/drivers/sqlitedriver"
 
-	"github.com/xraph/tether/store/sqlite"
+	"github.com/muonoai/tether/store/sqlite"
 )
 
 const (

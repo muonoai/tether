@@ -7,7 +7,7 @@ import (
 
 	"github.com/xraph/ledger"
 
-	"github.com/xraph/tether/metering"
+	"github.com/muonoai/tether/metering"
 )
 
 // ledgerSink sends metering deltas to ledger as keyed usage events.

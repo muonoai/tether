@@ -1,6 +1,6 @@
 # tether/cluster
 
-Import: github.com/xraph/tether/cluster
+Import: github.com/muonoai/tether/cluster
 
 Runs Tether broker nodes as one cell over NATS and JetStream. This package holds the configuration, the NATS connection (embedded or external), the stream and bucket provisioning, the session store and the sentinel errors. The QoS 1/2 log (log.go, reader.go, replay.go) sits on `*Conn` too. The QoS 0 router (route.go, dedup.go) sits on `*Conn` too, and so do the membership service (members.go), the retained store (retained.go), the load reports (load.go), the control bus (control.go) and the shared subscription groups (shared.go).
 
@@ -193,7 +193,7 @@ shared_test.go (package cluster, `startShared` gives n nodes on a three-server c
 
 ## clustertest
 
-Import: github.com/xraph/tether/cluster/clustertest
+Import: github.com/muonoai/tether/cluster/clustertest
 
 - `Start(t, n) []string`: client URLs of an n-server in-process JetStream cluster (a plain server when n is 1), random ports, `t.TempDir` stores, ready when the meta leader knows all n peers. Stopped at test end. About 1.5 s for three servers.
 - `StartCluster(t, n) *Cluster`: same, with `Servers []*server.Server`, `URLs()` and `Stop(i)`.

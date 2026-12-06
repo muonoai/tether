@@ -1,6 +1,6 @@
 # tether/broker
 
-Import: github.com/xraph/tether/broker
+Import: github.com/muonoai/tether/broker
 
 The multi-tenant MQTT broker: one mochi-mqtt v2.7.9 server, one Tether hook. Every network client is resolved to a tenant at CONNECT, and its client ID and every topic it sends are prefixed with the tenant ID (a `ttnt_...` TypeID) server side. The prefix comes off again on every PUBLISH the client receives.
 

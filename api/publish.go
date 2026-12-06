@@ -12,11 +12,11 @@ import (
 	"github.com/xraph/forge"
 	"github.com/xraph/forge/middleware"
 
-	"github.com/xraph/tether"
-	"github.com/xraph/tether/acl"
-	"github.com/xraph/tether/auth"
-	"github.com/xraph/tether/broker"
-	"github.com/xraph/tether/topic"
+	"github.com/muonoai/tether"
+	"github.com/muonoai/tether/acl"
+	"github.com/muonoai/tether/auth"
+	"github.com/muonoai/tether/broker"
+	"github.com/muonoai/tether/topic"
 )
 
 // publishBodyLimit is the largest request body POST /v1/publish reads: a

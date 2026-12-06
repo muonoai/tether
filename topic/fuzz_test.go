@@ -6,7 +6,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/xraph/tether/topic"
+	"github.com/muonoai/tether/topic"
 )
 
 func FuzzNamespaceRoundTrip(f *testing.F) {

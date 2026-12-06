@@ -11,9 +11,9 @@ import (
 	"github.com/xraph/grove/drivers/pgdriver"
 	"github.com/xraph/grove/migrate"
 
-	"github.com/xraph/tether/id"
-	"github.com/xraph/tether/store/postgres"
-	"github.com/xraph/tether/tenant"
+	"github.com/muonoai/tether/id"
+	"github.com/muonoai/tether/store/postgres"
+	"github.com/muonoai/tether/tenant"
 )
 
 // shippedMigrations is every migration a released database may have

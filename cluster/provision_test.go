@@ -9,7 +9,7 @@ import (
 
 	"github.com/nats-io/nats.go/jetstream"
 
-	"github.com/xraph/tether/cluster/clustertest"
+	"github.com/muonoai/tether/cluster/clustertest"
 )
 
 // flakyJS is a JetStream whose stream reads, bucket opens, KV puts and KV

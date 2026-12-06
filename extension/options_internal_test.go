@@ -3,8 +3,8 @@ package extension
 import (
 	"testing"
 
-	"github.com/xraph/tether/cluster"
-	"github.com/xraph/tether/metering"
+	"github.com/muonoai/tether/cluster"
+	"github.com/muonoai/tether/metering"
 )
 
 // A WithCluster literal with only the fields a cell needs passes Validate:

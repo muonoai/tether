@@ -25,12 +25,12 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/xraph/tether/acl"
-	"github.com/xraph/tether/auth"
-	"github.com/xraph/tether/broker"
-	"github.com/xraph/tether/cluster"
-	"github.com/xraph/tether/id"
-	"github.com/xraph/tether/tenant"
+	"github.com/muonoai/tether/acl"
+	"github.com/muonoai/tether/auth"
+	"github.com/muonoai/tether/broker"
+	"github.com/muonoai/tether/cluster"
+	"github.com/muonoai/tether/id"
+	"github.com/muonoai/tether/tenant"
 )
 
 const (

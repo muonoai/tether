@@ -8,7 +8,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
-	"github.com/xraph/tether"
+	"github.com/muonoai/tether"
 )
 
 // Sentinel errors of the cluster package. Wrap them with %w and match with

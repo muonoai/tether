@@ -9,7 +9,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/xraph/tether/broker"
+	"github.com/muonoai/tether/broker"
 )
 
 // Checker answers whether a tenant's plan includes a feature. allowed false

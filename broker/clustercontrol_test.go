@@ -12,9 +12,9 @@ import (
 	"github.com/eclipse/paho.golang/paho"
 	"github.com/stretchr/testify/require"
 
-	"github.com/xraph/tether"
-	"github.com/xraph/tether/cluster"
-	"github.com/xraph/tether/tenant"
+	"github.com/muonoai/tether"
+	"github.com/muonoai/tether/cluster"
+	"github.com/muonoai/tether/tenant"
 )
 
 // requireKicked waits for the server's DISCONNECT on c and checks it is

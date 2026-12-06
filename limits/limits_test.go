@@ -7,7 +7,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 
-	"github.com/xraph/tether/tenant"
+	"github.com/muonoai/tether/tenant"
 )
 
 func TestConnectionSlots(t *testing.T) {

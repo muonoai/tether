@@ -5,7 +5,7 @@ import (
 
 	"github.com/xraph/forge"
 
-	"github.com/xraph/tether/broker"
+	"github.com/muonoai/tether/broker"
 )
 
 // Metric names. None carries a tenant label: per-tenant numbers are in the

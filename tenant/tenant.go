@@ -7,7 +7,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/xraph/tether/id"
+	"github.com/muonoai/tether/id"
 )
 
 // Limits caps what one tenant may do. A zero value means "use the broker

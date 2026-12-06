@@ -6,8 +6,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/xraph/tether/device"
-	"github.com/xraph/tether/id"
+	"github.com/muonoai/tether/device"
+	"github.com/muonoai/tether/id"
 )
 
 func TestDeviceValidate(t *testing.T) {

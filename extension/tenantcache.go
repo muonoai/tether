@@ -6,8 +6,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/xraph/tether/id"
-	"github.com/xraph/tether/tenant"
+	"github.com/muonoai/tether/id"
+	"github.com/muonoai/tether/tenant"
 )
 
 // tenantCacheTTL is how long tenantCache serves a tenant from memory, the

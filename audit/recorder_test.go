@@ -10,7 +10,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/xraph/tether/audit"
+	"github.com/muonoai/tether/audit"
 )
 
 // fakeSink records what it is given. When block is set, Record waits on it

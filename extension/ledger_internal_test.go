@@ -15,10 +15,10 @@ import (
 	"github.com/xraph/ledger/subscription"
 	"github.com/xraph/ledger/types"
 
-	"github.com/xraph/tether"
-	"github.com/xraph/tether/id"
-	"github.com/xraph/tether/metering"
-	"github.com/xraph/tether/tenant"
+	"github.com/muonoai/tether"
+	"github.com/muonoai/tether/id"
+	"github.com/muonoai/tether/metering"
+	"github.com/muonoai/tether/tenant"
 )
 
 type countingGet struct {

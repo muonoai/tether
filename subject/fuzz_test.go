@@ -6,7 +6,7 @@ import (
 
 	"github.com/nats-io/nats-server/v2/server"
 
-	"github.com/xraph/tether/topic"
+	"github.com/muonoai/tether/topic"
 )
 
 var topicSeeds = []string{

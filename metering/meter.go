@@ -9,8 +9,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/xraph/tether"
-	"github.com/xraph/tether/broker"
+	"github.com/muonoai/tether"
+	"github.com/muonoai/tether/broker"
 )
 
 // Meter sends tenant usage deltas to a Sink, one window per interval.

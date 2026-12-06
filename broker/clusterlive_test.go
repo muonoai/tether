@@ -17,13 +17,13 @@ import (
 	mqtt "github.com/mochi-mqtt/server/v2"
 	"github.com/stretchr/testify/require"
 
-	"github.com/xraph/tether"
-	"github.com/xraph/tether/acl"
-	"github.com/xraph/tether/auth"
-	"github.com/xraph/tether/cluster"
-	"github.com/xraph/tether/cluster/clustertest"
-	"github.com/xraph/tether/internal/chaos"
-	"github.com/xraph/tether/tenant"
+	"github.com/muonoai/tether"
+	"github.com/muonoai/tether/acl"
+	"github.com/muonoai/tether/auth"
+	"github.com/muonoai/tether/cluster"
+	"github.com/muonoai/tether/cluster/clustertest"
+	"github.com/muonoai/tether/internal/chaos"
+	"github.com/muonoai/tether/tenant"
 )
 
 // Liveness timings of the tests: a peer is dead after liveLease + 2 s.

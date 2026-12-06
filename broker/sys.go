@@ -9,7 +9,7 @@ import (
 
 	mqtt "github.com/mochi-mqtt/server/v2"
 
-	"github.com/xraph/tether/topic"
+	"github.com/muonoai/tether/topic"
 )
 
 // defaultSysInterval is how often each tenant's $SYS stats are published.

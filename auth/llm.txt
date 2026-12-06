@@ -1,6 +1,6 @@
 # tether/auth
 
-Import: github.com/xraph/tether/auth
+Import: github.com/muonoai/tether/auth
 
 Turns MQTT CONNECT credentials into a tenant-scoped identity. The broker calls `Authenticator.Authenticate` from mochi's OnConnectAuthenticate hook and maps the error to a CONNACK reason code with `errors.Is`.
 

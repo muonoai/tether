@@ -15,8 +15,8 @@ import (
 
 	"github.com/nats-io/nats.go"
 
-	"github.com/xraph/tether"
-	"github.com/xraph/tether/cluster/clustertest"
+	"github.com/muonoai/tether"
+	"github.com/muonoai/tether/cluster/clustertest"
 )
 
 // startLogs starts a three-server JetStream cluster, provisions a cell on it,

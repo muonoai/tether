@@ -16,7 +16,7 @@ import (
 
 	"golang.org/x/time/rate"
 
-	"github.com/xraph/tether/tenant"
+	"github.com/muonoai/tether/tenant"
 )
 
 // Limiter tracks connection slots and message rates per tenant. The zero value

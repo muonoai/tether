@@ -1,6 +1,6 @@
 # tether/acl
 
-Import: github.com/xraph/tether/acl
+Import: github.com/muonoai/tether/acl
 
 Pure package (no mochi, no forge, no warden). Compiles a role's topic grants into a per-connection check. Grants and checked names are plain, tenant-relative names: the broker strips `$share/<group>/` and the tenant namespace before asking.
 

@@ -5,8 +5,8 @@ import (
 
 	dashcontract "github.com/xraph/forge/extensions/dashboard/contract"
 
-	"github.com/xraph/tether/api"
-	"github.com/xraph/tether/tenant"
+	"github.com/muonoai/tether/api"
+	"github.com/muonoai/tether/tenant"
 )
 
 // Scopes of a Stats answer.

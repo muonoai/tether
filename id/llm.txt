@@ -1,6 +1,6 @@
 # tether/id
 
-Import: github.com/xraph/tether/id
+Import: github.com/muonoai/tether/id
 
 One `ID` struct over go.jetify.com/typeid/v2. Zero value is `Nil`; `ID.String()` is "" for Nil.
 

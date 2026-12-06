@@ -1,6 +1,6 @@
 # tether/subject
 
-Import: github.com/xraph/tether/subject
+Import: github.com/muonoai/tether/subject
 
 Pure package (no mochi, no nats at runtime; nats-server is a test-only dependency). Turns MQTT topics, filters and client IDs into NATS subjects and JetStream KV keys, and back. Everything that names a subject or a key on the wire between broker nodes goes through here. Errors wrap `tether.ErrInvalidInput`.
 

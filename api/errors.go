@@ -9,8 +9,8 @@ import (
 	"github.com/xraph/keysmith"
 	"github.com/xraph/warden"
 
-	"github.com/xraph/tether"
-	"github.com/xraph/tether/auth"
+	"github.com/muonoai/tether"
+	"github.com/muonoai/tether/auth"
 )
 
 // errUnavailable is what a handler returns while the broker is not running.

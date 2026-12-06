@@ -8,8 +8,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/xraph/tether"
-	"github.com/xraph/tether/service"
+	"github.com/muonoai/tether"
+	"github.com/muonoai/tether/service"
 )
 
 // recordingSessions records the sessions Devices asks to delete and answers

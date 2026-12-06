@@ -6,7 +6,7 @@ import (
 	"errors"
 	"time"
 
-	"github.com/xraph/tether/id"
+	"github.com/muonoai/tether/id"
 )
 
 // Device is one MQTT client identity inside a tenant. A device authenticates

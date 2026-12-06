@@ -21,12 +21,12 @@ import (
 	"github.com/nats-io/nats-server/v2/server"
 	"github.com/stretchr/testify/require"
 
-	"github.com/xraph/tether/acl"
-	"github.com/xraph/tether/auth"
-	"github.com/xraph/tether/cluster"
-	"github.com/xraph/tether/cluster/clustertest"
-	"github.com/xraph/tether/internal/chaos"
-	"github.com/xraph/tether/tenant"
+	"github.com/muonoai/tether/acl"
+	"github.com/muonoai/tether/auth"
+	"github.com/muonoai/tether/cluster"
+	"github.com/muonoai/tether/cluster/clustertest"
+	"github.com/muonoai/tether/internal/chaos"
+	"github.com/muonoai/tether/tenant"
 )
 
 // logWait bounds the waits of the log tests, which go through JetStream and,

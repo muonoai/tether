@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/xraph/tether/broker"
-	"github.com/xraph/tether/metering"
+	"github.com/muonoai/tether/broker"
+	"github.com/muonoai/tether/metering"
 )
 
 var (

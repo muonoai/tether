@@ -5,7 +5,8 @@ import (
 	"testing"
 
 	"github.com/nats-io/nats-server/v2/server"
-	"github.com/xraph/tether/topic"
+
+	"github.com/muonoai/tether/topic"
 )
 
 func TestEncodeTable(t *testing.T) {

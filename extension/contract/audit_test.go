@@ -9,7 +9,7 @@ import (
 
 	dashcontract "github.com/xraph/forge/extensions/dashboard/contract"
 
-	"github.com/xraph/tether/audit"
+	"github.com/muonoai/tether/audit"
 )
 
 // auditSpy is an audit.Emitter that keeps every event.

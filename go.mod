@@ -1,4 +1,4 @@
-module github.com/xraph/tether
+module github.com/muonoai/tether
 
 go 1.26.0
 

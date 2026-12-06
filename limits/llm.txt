@@ -1,6 +1,6 @@
 # tether/limits
 
-Import: github.com/xraph/tether/limits
+Import: github.com/muonoai/tether/limits
 
 Per-tenant connection slots and message rates, keyed by tenant ID string. No mochi, no forge. Safe for concurrent use.
 

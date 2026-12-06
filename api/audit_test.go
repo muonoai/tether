@@ -11,9 +11,9 @@ import (
 	"github.com/xraph/forge"
 	forgeauth "github.com/xraph/forge/extensions/auth"
 
-	"github.com/xraph/tether/api"
-	"github.com/xraph/tether/audit"
-	"github.com/xraph/tether/id"
+	"github.com/muonoai/tether/api"
+	"github.com/muonoai/tether/audit"
+	"github.com/muonoai/tether/id"
 )
 
 // auditSpy is an audit.Emitter that keeps every event.

@@ -7,10 +7,10 @@ import (
 	"github.com/xraph/forge"
 	dashcontract "github.com/xraph/forge/extensions/dashboard/contract"
 
-	"github.com/xraph/tether"
-	"github.com/xraph/tether/api"
-	"github.com/xraph/tether/id"
-	"github.com/xraph/tether/tenant"
+	"github.com/muonoai/tether"
+	"github.com/muonoai/tether/api"
+	"github.com/muonoai/tether/id"
+	"github.com/muonoai/tether/tenant"
 )
 
 // Claim keys a host can put on the dashboard principal to name the caller's

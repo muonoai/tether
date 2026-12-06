@@ -15,10 +15,10 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/xraph/tether/acl"
-	"github.com/xraph/tether/auth"
-	"github.com/xraph/tether/tenant"
-	"github.com/xraph/tether/topic"
+	"github.com/muonoai/tether/acl"
+	"github.com/muonoai/tether/auth"
+	"github.com/muonoai/tether/tenant"
+	"github.com/muonoai/tether/topic"
 )
 
 // fastSys makes the broker publish tenant $SYS stats every 50 ms.

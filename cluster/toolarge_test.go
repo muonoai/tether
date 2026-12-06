@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/xraph/tether"
+	"github.com/muonoai/tether"
 )
 
 // requireTooLarge fails t unless err wraps both ErrTooLarge and

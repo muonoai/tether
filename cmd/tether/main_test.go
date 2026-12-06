@@ -21,8 +21,8 @@ import (
 	forgeauth "github.com/xraph/forge/extensions/auth"
 	"github.com/xraph/vessel"
 
-	"github.com/xraph/tether"
-	"github.com/xraph/tether/extension"
+	"github.com/muonoai/tether"
+	"github.com/muonoai/tether/extension"
 )
 
 // waitTimeout bounds every wait. Nothing sleeps: tests wait on channels.

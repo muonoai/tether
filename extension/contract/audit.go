@@ -5,7 +5,7 @@ import (
 
 	dashcontract "github.com/xraph/forge/extensions/dashboard/contract"
 
-	"github.com/xraph/tether/audit"
+	"github.com/muonoai/tether/audit"
 )
 
 // audited runs h and records the admin change it made, or tried to, with

@@ -5,9 +5,9 @@ import (
 
 	dashcontract "github.com/xraph/forge/extensions/dashboard/contract"
 
-	"github.com/xraph/tether/api"
-	"github.com/xraph/tether/device"
-	"github.com/xraph/tether/service"
+	"github.com/muonoai/tether/api"
+	"github.com/muonoai/tether/device"
+	"github.com/muonoai/tether/service"
 )
 
 // defaultRevokeReason is what keysmith records when the intent gives none.

@@ -7,9 +7,9 @@ import (
 
 	"github.com/xraph/grove"
 
-	"github.com/xraph/tether/device"
-	"github.com/xraph/tether/id"
-	"github.com/xraph/tether/tenant"
+	"github.com/muonoai/tether/device"
+	"github.com/muonoai/tether/id"
+	"github.com/muonoai/tether/tenant"
 )
 
 // Timestamps are stored as unix microseconds. See Migrations for why.

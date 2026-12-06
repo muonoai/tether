@@ -7,10 +7,10 @@ import (
 
 	"github.com/xraph/forge"
 
-	"github.com/xraph/tether"
-	"github.com/xraph/tether/acl"
-	"github.com/xraph/tether/audit"
-	"github.com/xraph/tether/perm"
+	"github.com/muonoai/tether"
+	"github.com/muonoai/tether/acl"
+	"github.com/muonoai/tether/audit"
+	"github.com/muonoai/tether/perm"
 )
 
 // createRoleRequest is POST /v1/tenants/:tenantId/roles. The two lists are

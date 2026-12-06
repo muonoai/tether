@@ -1,6 +1,6 @@
 # tether (root package)
 
-Import: github.com/xraph/tether
+Import: github.com/muonoai/tether
 
 Tether is a multi-tenant MQTT broker for Go. The root package currently exposes:
 

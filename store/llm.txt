@@ -1,6 +1,6 @@
 # tether/store
 
-Import: github.com/xraph/tether/store
+Import: github.com/muonoai/tether/store
 
 `Store` embeds `tenant.Store` and `device.Store` and adds `Migrate(ctx)` (idempotent), `Ping(ctx)` and `Close()`. Backends:
 

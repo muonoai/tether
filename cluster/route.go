@@ -11,9 +11,9 @@ import (
 
 	"github.com/nats-io/nats.go"
 
-	"github.com/xraph/tether"
-	"github.com/xraph/tether/subject"
-	mqtttopic "github.com/xraph/tether/topic"
+	"github.com/muonoai/tether"
+	"github.com/muonoai/tether/subject"
+	mqtttopic "github.com/muonoai/tether/topic"
 )
 
 // hdrID is the header that names one publish. The router sets it from the node

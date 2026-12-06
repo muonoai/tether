@@ -1,6 +1,6 @@
 # tether/events
 
-Import: github.com/xraph/tether/events
+Import: github.com/muonoai/tether/events
 
 Turns keysmith key changes and warden role changes into reactions on live MQTT connections. Imports keysmith (key, rotation), warden (role, assignment, id), mochi `packets`, `auth` and `cluster` (event kinds and payloads); it does not import `broker` (a broker satisfies `BrokerControl`).
 

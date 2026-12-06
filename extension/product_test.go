@@ -34,9 +34,9 @@ import (
 	"github.com/xraph/warden"
 	wardenext "github.com/xraph/warden/extension"
 
-	"github.com/xraph/tether/audit"
-	"github.com/xraph/tether/extension"
-	"github.com/xraph/tether/metering"
+	"github.com/muonoai/tether/audit"
+	"github.com/muonoai/tether/extension"
+	"github.com/muonoai/tether/metering"
 )
 
 // product is an app running Tether with ledger and chronicle beside it, both

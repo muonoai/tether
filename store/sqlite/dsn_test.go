@@ -5,7 +5,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 
-	"github.com/xraph/tether/store/sqlite"
+	"github.com/muonoai/tether/store/sqlite"
 )
 
 func TestDSN(t *testing.T) {

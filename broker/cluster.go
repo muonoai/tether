@@ -14,10 +14,10 @@ import (
 	mqtt "github.com/mochi-mqtt/server/v2"
 	"github.com/mochi-mqtt/server/v2/packets"
 
-	"github.com/xraph/tether"
-	"github.com/xraph/tether/cluster"
-	"github.com/xraph/tether/subject"
-	"github.com/xraph/tether/topic"
+	"github.com/muonoai/tether"
+	"github.com/muonoai/tether/cluster"
+	"github.com/muonoai/tether/subject"
+	"github.com/muonoai/tether/topic"
 )
 
 // Cluster makes the broker one node of a cell: the node's NATS connection and

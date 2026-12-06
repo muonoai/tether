@@ -21,9 +21,9 @@ import (
 	wplugin "github.com/xraph/warden/plugin"
 	"github.com/xraph/warden/role"
 
-	"github.com/xraph/tether"
-	"github.com/xraph/tether/cluster"
-	"github.com/xraph/tether/events"
+	"github.com/muonoai/tether"
+	"github.com/muonoai/tether/cluster"
+	"github.com/muonoai/tether/events"
 )
 
 // call is one method call a fake saw, flattened.

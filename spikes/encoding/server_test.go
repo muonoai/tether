@@ -10,7 +10,8 @@ import (
 	"github.com/nats-io/nats-server/v2/server"
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
-	"github.com/xraph/tether/topic"
+
+	"github.com/muonoai/tether/topic"
 )
 
 func startServer(t *testing.T) (*server.Server, *nats.Conn) {

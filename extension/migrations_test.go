@@ -18,9 +18,9 @@ import (
 
 	"github.com/xraph/vessel"
 
-	"github.com/xraph/tether/extension"
-	"github.com/xraph/tether/store/memory"
-	"github.com/xraph/tether/store/sqlite"
+	"github.com/muonoai/tether/extension"
+	"github.com/muonoai/tether/store/memory"
+	"github.com/muonoai/tether/store/sqlite"
 )
 
 var _ forge.MigratableExtension = (*extension.Extension)(nil)

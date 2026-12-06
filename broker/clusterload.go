@@ -11,7 +11,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/xraph/tether/cluster"
+	"github.com/muonoai/tether/cluster"
 )
 
 const (

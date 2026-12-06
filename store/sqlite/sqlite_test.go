@@ -14,12 +14,12 @@ import (
 	"github.com/xraph/grove"
 	"github.com/xraph/grove/drivers/sqlitedriver"
 
-	"github.com/xraph/tether/device"
-	"github.com/xraph/tether/id"
-	"github.com/xraph/tether/store"
-	"github.com/xraph/tether/store/sqlite"
-	"github.com/xraph/tether/store/storetest"
-	"github.com/xraph/tether/tenant"
+	"github.com/muonoai/tether/device"
+	"github.com/muonoai/tether/id"
+	"github.com/muonoai/tether/store"
+	"github.com/muonoai/tether/store/sqlite"
+	"github.com/muonoai/tether/store/storetest"
+	"github.com/muonoai/tether/tenant"
 )
 
 var _ store.Store = (*sqlite.Store)(nil)

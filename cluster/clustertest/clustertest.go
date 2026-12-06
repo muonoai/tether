@@ -14,7 +14,7 @@ import (
 
 	"github.com/nats-io/nats-server/v2/server"
 
-	"github.com/xraph/tether/internal/chaos"
+	"github.com/muonoai/tether/internal/chaos"
 )
 
 // ClusterName is the NATS cluster name of a cluster with more than one server.

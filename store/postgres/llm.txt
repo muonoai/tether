@@ -1,6 +1,6 @@
 # tether/store/postgres
 
-Import: github.com/xraph/tether/store/postgres
+Import: github.com/muonoai/tether/store/postgres
 
 `store.Store` on PostgreSQL through Grove (pgx v5). Passes `store/storetest.Run` unchanged.
 

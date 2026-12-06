@@ -10,9 +10,9 @@ import (
 
 	"github.com/xraph/keysmith"
 
-	"github.com/xraph/tether"
-	"github.com/xraph/tether/device"
-	"github.com/xraph/tether/tenant"
+	"github.com/muonoai/tether"
+	"github.com/muonoai/tether/device"
+	"github.com/muonoai/tether/tenant"
 )
 
 // defaultCacheTTL is how long a successful keysmith validation is remembered.

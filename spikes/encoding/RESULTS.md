@@ -44,7 +44,7 @@ I also probed upward with worst-case topics: 1950 bytes still pass every operati
 - `TestEquivalenceExhaustive`: 21,350,190 filter and topic pairs (every combination up to 3 levels over a hostile alphabet: empty, `$SYS`, `.`, space, `*`, `>`, `é`, `=a`, `=`, `a.b`, emoji), 60,455 matching, 203,826 of them `$` topics behind a wildcard-first filter. MQTT `topic.Match` and NATS matching agree on all of them.
 - `TestAgainstRealServer`: 170 filters and 132 topics through a real nats-server, 22,270 pairs, all agree with `topic.Match`. This validates the hand-written matcher.
 - NATS wildcard matching in the tests is my own implementation (token by token: `*` one token, `>` one or more trailing tokens, the last filter token only). `FuzzWildcardEquivalence` also cross-checks it against nats-server's exported `server.SubjectMatchesFilter`, and `FuzzSubjectValid` uses `server.IsValidSubject` and `IsValidPublishSubject`. nats.go has no public subject validator, and its KV key check (`keyValid`) is unexported, so the KV rules (`^[-/_=\.a-zA-Z0-9]+$`, no leading or trailing `.`, no `..`) are copied into the tests; the real KV put in `TestLongTopicOnRealServer` confirms them.
-- The MQTT reference is tether's own `topic.Match` and `topic.Valid` (the spike's `go.mod` replaces `github.com/xraph/tether` with `../..`).
+- The MQTT reference is tether's own `topic.Match` and `topic.Valid` (the spike's `go.mod` replaces `github.com/muonoai/tether` with `../..`).
 - `FuzzWildcardEquivalence` builds topics from the filter (`derive`) so matches are common (735 of 757 derived seed pairs match, guarded by `TestDeriveMatchRate`), and also asserts that tenant A's filter never matches tenant B's topic.
 
 ## Fuzz runs

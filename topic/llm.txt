@@ -1,6 +1,6 @@
 # tether/topic
 
-Import: github.com/xraph/tether/topic
+Import: github.com/muonoai/tether/topic
 
 Pure package (no mochi, no forge). Tenant namespacing and MQTT topic matching. Levels split on "/". A tenant ID is a TypeID, so it is always one valid level.
 

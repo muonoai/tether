@@ -9,7 +9,7 @@ import (
 
 	"github.com/nats-io/nats.go/jetstream"
 
-	"github.com/xraph/tether"
+	"github.com/muonoai/tether"
 )
 
 // WatchOwned watches the whole sessions bucket and calls fn when a session that

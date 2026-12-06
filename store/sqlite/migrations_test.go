@@ -12,9 +12,9 @@ import (
 	"github.com/xraph/grove/drivers/sqlitedriver"
 	"github.com/xraph/grove/migrate"
 
-	"github.com/xraph/tether/id"
-	"github.com/xraph/tether/store/sqlite"
-	"github.com/xraph/tether/tenant"
+	"github.com/muonoai/tether/id"
+	"github.com/muonoai/tether/store/sqlite"
+	"github.com/muonoai/tether/tenant"
 )
 
 // shippedMigrations is every migration a released database may have

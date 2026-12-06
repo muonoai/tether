@@ -5,7 +5,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/xraph/tether/acl"
+	"github.com/muonoai/tether/acl"
 )
 
 func TestPlaceholderExpansion(t *testing.T) {

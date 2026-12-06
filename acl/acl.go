@@ -14,7 +14,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/xraph/tether/topic"
+	"github.com/muonoai/tether/topic"
 )
 
 // Rules holds the topic filters a role grants, as stored in warden role

@@ -1,6 +1,6 @@
 # tether/device
 
-Import: github.com/xraph/tether/device
+Import: github.com/muonoai/tether/device
 
 Device model and store interface. Imports only `id`, so the root package can import it without a cycle.
 

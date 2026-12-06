@@ -23,10 +23,10 @@ import (
 	"github.com/xraph/vessel"
 	wdpostgres "github.com/xraph/warden/store/postgres"
 
-	"github.com/xraph/tether/cluster"
-	"github.com/xraph/tether/cluster/clustertest"
-	"github.com/xraph/tether/extension"
-	tpostgres "github.com/xraph/tether/store/postgres"
+	"github.com/muonoai/tether/cluster"
+	"github.com/muonoai/tether/cluster/clustertest"
+	"github.com/muonoai/tether/extension"
+	tpostgres "github.com/muonoai/tether/store/postgres"
 )
 
 // cellWait bounds a node joining its cell: an embedded cell has JetStream

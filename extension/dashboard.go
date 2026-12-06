@@ -5,7 +5,7 @@ import (
 	dashcontract "github.com/xraph/forge/extensions/dashboard/contract"
 	"github.com/xraph/forge/extensions/dashboard/contract/dispatcher"
 
-	"github.com/xraph/tether/extension/contract"
+	"github.com/muonoai/tether/extension/contract"
 )
 
 var _ dashboard.ContractContributorAware = (*Extension)(nil)

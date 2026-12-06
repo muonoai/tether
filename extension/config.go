@@ -1,11 +1,11 @@
 package extension
 
 import (
-	"github.com/xraph/tether/audit"
-	"github.com/xraph/tether/auth"
-	"github.com/xraph/tether/broker"
-	"github.com/xraph/tether/cluster"
-	"github.com/xraph/tether/metering"
+	"github.com/muonoai/tether/audit"
+	"github.com/muonoai/tether/auth"
+	"github.com/muonoai/tether/broker"
+	"github.com/muonoai/tether/cluster"
+	"github.com/muonoai/tether/metering"
 )
 
 // DefaultBasePath is where the REST API mounts when the config names no

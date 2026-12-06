@@ -53,7 +53,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/xraph/tether"
+	"github.com/muonoai/tether"
 )
 
 const (

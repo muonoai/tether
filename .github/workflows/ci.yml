@@ -50,7 +50,7 @@ jobs:
       # spikes/ holds throwaway modules with their own go.mod, so skip them.
       - name: Check formatting (goimports)
         run: |
-          OUTPUT=$(find . -path ./spikes -prune -o -name '*.go' -print | xargs goimports -l -local github.com/xraph/tether)
+          OUTPUT=$(find . -path ./spikes -prune -o -name '*.go' -print | xargs goimports -l -local github.com/muonoai/tether)
           if [ -n "$OUTPUT" ]; then
             echo "::error::The following files need goimports formatting:"
             echo "$OUTPUT"

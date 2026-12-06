@@ -10,10 +10,10 @@ import (
 	"github.com/xraph/keysmith"
 	"github.com/xraph/warden"
 
-	"github.com/xraph/tether"
-	"github.com/xraph/tether/api"
-	"github.com/xraph/tether/id"
-	"github.com/xraph/tether/tenant"
+	"github.com/muonoai/tether"
+	"github.com/muonoai/tether/api"
+	"github.com/muonoai/tether/id"
+	"github.com/muonoai/tether/tenant"
 )
 
 // requireUser is the admission check of every intent: the principal must

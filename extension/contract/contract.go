@@ -28,7 +28,7 @@ import (
 	"github.com/xraph/forge/extensions/dashboard/contract/dispatcher"
 	"github.com/xraph/forge/extensions/dashboard/contract/loader"
 
-	"github.com/xraph/tether/api"
+	"github.com/muonoai/tether/api"
 )
 
 // ContributorName is the contributor name in the manifest and on the wire.

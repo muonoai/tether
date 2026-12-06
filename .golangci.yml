@@ -118,7 +118,7 @@ formatters:
   settings:
     goimports:
       local-prefixes:
-        - github.com/xraph/tether
+        - github.com/muonoai/tether
 
 output:
   sort-order:

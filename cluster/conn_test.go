@@ -14,8 +14,8 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 	"gopkg.in/yaml.v3"
 
-	"github.com/xraph/tether/cluster"
-	"github.com/xraph/tether/cluster/clustertest"
+	"github.com/muonoai/tether/cluster"
+	"github.com/muonoai/tether/cluster/clustertest"
 )
 
 func ctxT(t *testing.T, d time.Duration) context.Context {

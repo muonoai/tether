@@ -22,11 +22,11 @@ import (
 	wardenext "github.com/xraph/warden/extension"
 	wmemory "github.com/xraph/warden/store/memory"
 
-	"github.com/xraph/tether/broker"
-	"github.com/xraph/tether/cluster"
-	"github.com/xraph/tether/cluster/clustertest"
-	"github.com/xraph/tether/extension"
-	"github.com/xraph/tether/store/memory"
+	"github.com/muonoai/tether/broker"
+	"github.com/muonoai/tether/cluster"
+	"github.com/muonoai/tether/cluster/clustertest"
+	"github.com/muonoai/tether/extension"
+	"github.com/muonoai/tether/store/memory"
 )
 
 // cellWait bounds a node joining its cell: an embedded cell has JetStream only

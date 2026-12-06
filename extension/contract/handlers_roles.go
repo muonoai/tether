@@ -5,8 +5,8 @@ import (
 
 	dashcontract "github.com/xraph/forge/extensions/dashboard/contract"
 
-	"github.com/xraph/tether/acl"
-	"github.com/xraph/tether/perm"
+	"github.com/muonoai/tether/acl"
+	"github.com/muonoai/tether/perm"
 )
 
 func rolesListHandler(sp ServicesProvider) handlerFunc[TenantRef, RoleList] {

@@ -5,7 +5,7 @@ import (
 	"math"
 	"time"
 
-	"github.com/xraph/tether"
+	"github.com/muonoai/tether"
 )
 
 // Defaults for [DefaultConfig]. New also uses them for zero values.

@@ -13,7 +13,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
-	"github.com/xraph/tether"
+	"github.com/muonoai/tether"
 )
 
 const (

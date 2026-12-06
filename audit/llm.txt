@@ -1,6 +1,6 @@
 # tether/audit
 
-Import: github.com/xraph/tether/audit
+Import: github.com/muonoai/tether/audit
 
 The audit trail of connections and admin changes: connects, disconnects, refused CONNECTs, ACL denials of a PUBLISH or SUBSCRIBE, session takeovers and every state-changing REST route and dashboard command. Never a single message and never a delivery. Events go to a Sink (chronicle, through `extension/chronicle.go`) from a bounded queue, so the broker never waits on it.
 

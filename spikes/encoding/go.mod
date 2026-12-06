@@ -1,11 +1,11 @@
-module github.com/xraph/tether/spikes/encoding
+module github.com/muonoai/tether/spikes/encoding
 
 go 1.26.0
 
 require (
 	github.com/nats-io/nats-server/v2 v2.15.1
 	github.com/nats-io/nats.go v1.54.0
-	github.com/xraph/tether v0.0.0-20261103070251-dfbb7f875be9
+	github.com/muonoai/tether v0.0.0-20261103070251-dfbb7f875be9
 )
 
 require (
@@ -21,4 +21,4 @@ require (
 	golang.org/x/time v0.16.0 // indirect
 )
 
-replace github.com/xraph/tether => ../..
+replace github.com/muonoai/tether => ../..

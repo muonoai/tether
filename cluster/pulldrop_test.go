@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/xraph/tether/cluster/clustertest"
+	"github.com/muonoai/tether/cluster/clustertest"
 )
 
 // pullPrefix starts the subject of a JetStream pull request.
