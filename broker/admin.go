@@ -148,16 +148,22 @@ func (b *Broker) expireConnection(srv *mqtt.Server, st *clientState) {
 // ReloadRole reloads the grants of every live connection whose current
 // grants came from roleID, directly or through role inheritance (the role
 // IDs its PermLoader returned). See ReloadPrincipal for what a reload does.
+// A PermLoader that is a PermCache is told to ForgetRole first.
 func (b *Broker) ReloadRole(ctx context.Context, roleID string) {
 	if roleID == "" {
 		return
+	}
+
+	if c, ok := b.deps.Perms.(PermCache); ok {
+		c.ForgetRole(roleID)
 	}
 
 	b.reloadMatching(ctx, func(st *clientState) bool { return st.hasRole(roleID) })
 }
 
 // ReloadPrincipal reloads the grants of every live connection authenticated
-// as principalID (matched exactly, like DisconnectPrincipal).
+// as principalID (matched exactly, like DisconnectPrincipal). A PermLoader
+// that is a PermCache is told to ForgetPrincipal first.
 //
 // A reload calls PermLoader.Load again with the connection's identity and
 // current tenant snapshot, compiles the rules with the connection's client
@@ -177,6 +183,10 @@ func (b *Broker) ReloadRole(ctx context.Context, roleID string) {
 func (b *Broker) ReloadPrincipal(ctx context.Context, principalID string) {
 	if principalID == "" {
 		return
+	}
+
+	if c, ok := b.deps.Perms.(PermCache); ok {
+		c.ForgetPrincipal(principalID)
 	}
 
 	b.reloadMatching(ctx, func(st *clientState) bool { return st.ident.Load().PrincipalID == principalID })

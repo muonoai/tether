@@ -11,11 +11,13 @@ import (
 
 // WardenPlugin is a warden plugin that reports role changes to a Handler.
 //
-// Role updates and deletions, and permissions attached to or detached from a
-// role, report RolesChanged with the role's ID. Assignments and unassignments
-// report SubjectChanged with the assignment's subject kind and ID. Warden
-// emits no tenant with these, which is fine: role IDs and keysmith key IDs
-// are unique across tenants.
+// Role creations, updates and deletions, and permissions attached to or
+// detached from a role, report RolesChanged with the role's ID. A new role
+// can change grants too: it may be the parent another role names but that
+// did not exist yet. Assignments and unassignments report SubjectChanged
+// with the assignment's subject kind and ID. Warden emits no tenant with
+// these, which is fine: role IDs and keysmith key IDs are unique across
+// tenants.
 //
 // Register it when building the engine (warden.WithPlugin) or later
 // (Engine.Plugins().Register). Note that warden v1.8.0's Engine.Plugins() is
@@ -65,6 +67,15 @@ func (p *WardenPlugin) Wired() bool { return p.wired.Load() }
 
 // Name implements warden's plugin.Plugin.
 func (p *WardenPlugin) Name() string { return pluginName }
+
+// OnRoleCreated implements warden's plugin.RoleCreated.
+func (p *WardenPlugin) OnRoleCreated(ctx context.Context, r *role.Role) error {
+	if r != nil {
+		p.rolesChanged(ctx, r.ID)
+	}
+
+	return nil
+}
 
 // OnRoleUpdated implements warden's plugin.RoleUpdated.
 func (p *WardenPlugin) OnRoleUpdated(ctx context.Context, r *role.Role) error {

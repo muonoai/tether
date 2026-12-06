@@ -154,9 +154,17 @@ func describe(v reflect.Value) string {
 
 // Loader resolves an API key's topic grants from warden. It implements the
 // broker's PermLoader. It is safe for concurrent use.
+//
+// What Load returns is cached per tenant, subject kind and principal for
+// 60 s, at most 100,000 entries, and concurrent misses on one principal share
+// a single warden call. [Loader.ForgetRole] and [Loader.ForgetPrincipal]
+// drop entries when grants change; the broker calls them from ReloadRole and
+// ReloadPrincipal, which is where warden's role and assignment events reach
+// every node.
 type Loader struct {
-	eng *warden.Engine
-	log *slog.Logger
+	eng   *warden.Engine
+	log   *slog.Logger
+	cache *cache
 }
 
 // LoaderOption configures a [Loader].
@@ -174,7 +182,7 @@ func WithLogger(l *slog.Logger) LoaderOption {
 
 // NewLoader returns a Loader that reads roles through eng.
 func NewLoader(eng *warden.Engine, opts ...LoaderOption) *Loader {
-	l := &Loader{eng: eng, log: slog.New(slog.DiscardHandler)}
+	l := &Loader{eng: eng, log: slog.New(slog.DiscardHandler), cache: newCache()}
 
 	for _, o := range opts {
 		o(l)
@@ -216,6 +224,10 @@ func SubjectKind(principalKind string) (warden.SubjectKind, bool) {
 // principal kind that cannot connect is an error wrapping
 // [auth.ErrNotAuthorized]. A warden failure comes back wrapped with %w, so
 // errors.Is still finds warden's own error; it is never ErrInvalidInput.
+//
+// A successful result is cached (see [Loader]); a failed one is not. Every
+// caller gets its own copy of the rules and role IDs. A caller waiting on
+// another's load gets its own ctx's error if ctx ends first.
 func (l *Loader) Load(ctx context.Context, ident *auth.Identity) (acl.Rules, []string, error) {
 	switch {
 	case ident == nil || ident.Tenant == nil:
@@ -230,10 +242,40 @@ func (l *Loader) Load(ctx context.Context, ident *auth.Identity) (acl.Rules, []s
 	}
 
 	t := ident.Tenant
+	k := cacheKey{tenantKey: tenantKey{appID: t.AppID, externalID: t.ExternalID}, kind: kind, principalID: ident.PrincipalID}
 
-	_, all, err := l.eng.SubjectRoles(scope.With(ctx, t.AppID, t.ExternalID), kind, ident.PrincipalID)
+	return l.cache.load(ctx, k, func() (acl.Rules, []string, error) {
+		return l.load(ctx, t, kind, ident.PrincipalID)
+	})
+}
+
+// ForgetRole drops the cached grants a change to the role roleID can affect:
+// every entry of the role's tenant when a cached load resolved the role, and
+// every entry when none did, since the role's tenant is then unknown (a new
+// role can still be the missing parent of a held one). Loads already running
+// for those entries still answer their callers but are not cached. The
+// broker calls it from ReloadRole, before it reloads anything.
+func (l *Loader) ForgetRole(roleID string) {
+	if roleID != "" {
+		l.cache.forgetRole(roleID)
+	}
+}
+
+// ForgetPrincipal drops the cached grants of principalID in every tenant and
+// for every subject kind, for a role assigned to or taken from it. Loads
+// already running for it still answer their callers but are not cached. The
+// broker calls it from ReloadPrincipal, before it reloads anything.
+func (l *Loader) ForgetPrincipal(principalID string) {
+	if principalID != "" {
+		l.cache.forgetPrincipal(principalID)
+	}
+}
+
+// load asks warden for the principal's roles and merges their grants.
+func (l *Loader) load(ctx context.Context, t *tenant.Tenant, kind warden.SubjectKind, principalID string) (acl.Rules, []string, error) {
+	_, all, err := l.eng.SubjectRoles(scope.With(ctx, t.AppID, t.ExternalID), kind, principalID)
 	if err != nil {
-		return acl.Rules{}, nil, fmt.Errorf("tether/perm: load roles of %s: %w", ident.PrincipalID, err)
+		return acl.Rules{}, nil, fmt.Errorf("tether/perm: load roles of %s: %w", principalID, err)
 	}
 
 	var (

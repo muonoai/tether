@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"slices"
 	"testing"
 	"time"
 
@@ -38,6 +39,7 @@ type node struct {
 	tenants *service.Tenants
 	devices *service.Devices
 	roles   *perm.Roles
+	loader  *perm.Loader
 }
 
 // cellEnv is a cell of two nodes over a three-server NATS cluster.
@@ -144,9 +146,11 @@ func newCellEnv(t *testing.T) *cellEnv {
 			}
 		}))
 
+		loader := perm.NewLoader(wd)
+
 		b, err := broker.New(bcfg, broker.Deps{
 			Auth:    authn,
-			Perms:   perm.NewLoader(wd),
+			Perms:   loader,
 			Cluster: &broker.Cluster{Conn: conn, Config: ccfg, Control: ctl},
 		})
 		require.NoError(t, err)
@@ -168,6 +172,7 @@ func newCellEnv(t *testing.T) *cellEnv {
 			tenants: tenants,
 			devices: service.NewDevices(st, tenants, km, service.NewWardenRoles(wd)),
 			roles:   perm.NewRoles(wd),
+			loader:  loader,
 		})
 
 		if i == 0 {
@@ -234,6 +239,35 @@ func TestRoleChangePrunesOnEveryNode(t *testing.T) {
 		"cmd/# is pruned on B")
 	assert.Equal(t, []byte{0x87}, subscribe(t, onB, "cmd/#"), "and B refuses it now")
 	assertConnected(t, onB)
+}
+
+// Node B caches a device's grants at CONNECT and keeps them after the device
+// leaves. A role change and a role assignment made through node A reach that
+// cache over the bus, so B's next load sees them long before the 60 s TTL.
+func TestRoleChangeReachesCacheOnEveryNode(t *testing.T) {
+	c := newCellEnv(t)
+	c.role(t, "dev", acl.Rules{Publish: []string{"old"}})
+	c.role(t, "extra", acl.Rules{Publish: []string{"extra"}})
+	creds := c.provision(t, "dev")
+
+	ident := &auth.Identity{Tenant: c.tenant, PrincipalKind: auth.PrincipalKindAPIKey, PrincipalID: creds.Username}
+	onB := func() []string {
+		rules, _, err := c.nodes[1].loader.Load(t.Context(), ident)
+		require.NoError(t, err)
+
+		return rules.Publish
+	}
+
+	require.Equal(t, []string{"old"}, onB())
+
+	require.NoError(t, c.nodes[0].roles.SetRules(t.Context(), c.tenant, "dev", acl.Rules{Publish: []string{"new"}}))
+	require.Eventually(t, func() bool { return slices.Equal(onB(), []string{"new"}) }, waitTimeout, 10*time.Millisecond,
+		"the role change reached B's cache")
+
+	require.NoError(t, c.nodes[0].devices.SetRoles(t.Context(), c.tenant.ID, creds.Device.ID, []string{"dev", "extra"}))
+	require.Eventually(t, func() bool { return slices.Equal(slices.Sorted(slices.Values(onB())), []string{"extra", "new"}) },
+		waitTimeout, 10*time.Millisecond,
+		"the assignment reached B's cache")
 }
 
 // Disabling a tenant through node A (as the admin API does: the tenant

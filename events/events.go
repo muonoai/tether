@@ -46,8 +46,8 @@ type Handler interface {
 	// rotation with no grace window is KeyInvalidated(keyID, true) instead.
 	KeyRotated(ctx context.Context, keyID string, rotatedAt, graceEnds time.Time)
 
-	// RolesChanged reports that the warden role roleID changed: updated,
-	// deleted, or a permission attached or detached.
+	// RolesChanged reports that the warden role roleID changed: created,
+	// updated, deleted, or a permission attached or detached.
 	RolesChanged(ctx context.Context, roleID string)
 
 	// SubjectChanged reports that a role was assigned to or unassigned
