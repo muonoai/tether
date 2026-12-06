@@ -25,3 +25,17 @@ import (
 type PermLoader interface {
 	Load(ctx context.Context, id *auth.Identity) (rules acl.Rules, roleIDs []string, err error)
 }
+
+// PermCache is implemented by a PermLoader that caches what Load returns
+// (perm.Loader does). ReloadRole and ReloadPrincipal call it first, before
+// they move Broker.changes or reload anything, so neither the reload nor a
+// CONNECT from then on reads grants cached before the change. A CONNECT
+// that loaded from the cache just before is caught by Broker.changes, as
+// any CONNECT racing a change is.
+type PermCache interface {
+	// ForgetRole drops what a change to the role roleID can affect.
+	ForgetRole(roleID string)
+
+	// ForgetPrincipal drops what is cached for principalID.
+	ForgetPrincipal(principalID string)
+}

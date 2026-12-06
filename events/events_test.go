@@ -49,6 +49,7 @@ type env struct {
 	roles   *perm.Roles
 	bridge  *service.WardenRoles
 	wd      *warden.Engine
+	loader  *perm.Loader
 	ks      *events.KeysmithPlugin
 	wctx    context.Context
 }
@@ -81,7 +82,9 @@ func newEnv(t *testing.T) *env {
 	cfg := broker.DefaultConfig()
 	cfg.TCPAddress = "127.0.0.1:0"
 
-	b, err := broker.New(cfg, broker.Deps{Auth: authn, Perms: perm.NewLoader(wd)})
+	loader := perm.NewLoader(wd)
+
+	b, err := broker.New(cfg, broker.Deps{Auth: authn, Perms: loader})
 	require.NoError(t, err)
 	require.NoError(t, b.Start(t.Context()))
 	t.Cleanup(func() {
@@ -105,6 +108,7 @@ func newEnv(t *testing.T) *env {
 		roles:   perm.NewRoles(wd),
 		bridge:  bridge,
 		wd:      wd,
+		loader:  loader,
 		ks:      ks,
 		wctx:    scope.With(t.Context(), testApp, testOrg),
 	}
