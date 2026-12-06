@@ -344,6 +344,10 @@ func (b *Broker) onSessionKick(data []byte) {
 	if s == nil || (ev.Epoch != 0 && s.epoch.Load() != ev.Epoch) {
 		n.log.Debug("tether: kick for a session no longer here", slog.String("client", nsID))
 
+		// A key the reaper still holds reads as a connection of this node,
+		// and the kicker waits for it to go.
+		b.reapNow(nsID)
+
 		return
 	}
 

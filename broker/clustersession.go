@@ -450,8 +450,9 @@ func (b *Broker) establish(ctx context.Context, cl *mqtt.Client, st *clientState
 	}
 
 	// A new epoch: whatever this node noted about the key's previous one is
-	// moot.
+	// moot, and the reaper has nothing left to delete.
 	n.clearNoWill(nsID, 0)
+	n.takeKey(nsID)
 
 	if handover {
 		old.rev = rev
@@ -1419,11 +1420,11 @@ func (b *Broker) finish(s *session, cl *mqtt.Client, expire bool) {
 
 		return
 	case expire || !s.tracked.Load():
-		go b.deleteKey(s)
+		b.endKey(s)
 	default:
 		ttl := time.Duration(sessionExpiry(cl, s.expiryCap)) * time.Second
 		if ttl <= 0 {
-			go b.deleteKey(s)
+			b.endKey(s)
 
 			return
 		}
@@ -1459,6 +1460,25 @@ func (b *Broker) finish(s *session, cl *mqtt.Client, expire bool) {
 			b.scheduleWill(s.tenantID, s.rawID, s.epoch.Load(), time.Until(at.Add(delay)))
 		}
 	}
+}
+
+// endKey deletes the key of s, a session that ended with nothing to keep.
+// A key whose record holds a will or an expiry goes at once (deleteKey): a
+// reclaim would publish that will, and a resume would take that session. One
+// that holds neither goes through the reaper (clusterreap.go), which spreads
+// a mass disconnect's deletes out.
+func (b *Broker) endKey(s *session) {
+	s.mu.Lock()
+	quiet := s.base.Will == nil && s.base.ExpirySeconds == 0
+	s.mu.Unlock()
+
+	if quiet {
+		b.deferKey(s)
+
+		return
+	}
+
+	go b.deleteKey(s)
 }
 
 // deleteKey deletes s's key at the revision this node last wrote. A lost
@@ -1944,13 +1964,17 @@ func (b *Broker) startSessions() error {
 
 	go b.runFlusher(n.flushStop, n.flushDone)
 
+	b.startReaper()
+
 	return nil
 }
 
-// stopSessions stops the flusher and the watch. Called from Stop, after the
-// clients are gone.
+// stopSessions stops the flusher, the reaper (which deletes what it still
+// holds) and the watch. Called from Stop, after the clients are gone.
 func (b *Broker) stopSessions() {
 	n := b.cluster
+
+	b.stopReaper()
 
 	if n.flushStop != nil {
 		close(n.flushStop)
@@ -2231,6 +2255,7 @@ func (b *Broker) deleteClusterSession(srv *mqtt.Server, tenantID, clientID, nsID
 	}
 
 	n.dropQoS2(nsID)
+	n.takeKey(nsID)
 	log.Info("tether: session deleted")
 
 	// Ruling R42: a will the record still held (a delayed will waiting out

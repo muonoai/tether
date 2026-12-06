@@ -220,6 +220,10 @@ type clusterNode struct {
 	// (clusterlive.go).
 	liveness
 
+	// reaper deletes the keys of ended sessions that hold nothing, at a
+	// capped rate (clusterreap.go).
+	reaper
+
 	// retainedNode is the retained cache and the writes to the cell's
 	// retained store (clusterretained.go).
 	retainedNode
@@ -313,6 +317,7 @@ func newClusterNode(c *Cluster, log *slog.Logger, deliver func(tenantID, name st
 		appendRetryMax: defaultAppendRetryMax,
 		logProbe:       defaultLogProbe,
 		liveness:       newLiveness(),
+		reaper:         newReaper(),
 		retainedNode:   newRetainedNode(),
 		sharedNode:     newSharedNode(),
 	}
