@@ -249,7 +249,7 @@ func (b *Broker) Start(ctx context.Context) error {
 	opts := &mqtt.Options{
 		InlineClient: true,
 		Capabilities: caps,
-		Logger:       b.log.With(slog.String("component", "mochi")),
+		Logger:       newMochiLogger(b.log),
 	}
 
 	if b.cluster != nil {
