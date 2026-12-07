@@ -114,6 +114,8 @@ func authReason(code packets.Code) string {
 		return AuthReasonConnectionLimit
 	case packets.ErrTopicNameInvalid:
 		return AuthReasonInvalidWill
+	case packets.ErrUseAnotherServer, packets.ErrServerMoved:
+		return AuthReasonWrongCell
 	default:
 		return AuthReasonOther
 	}

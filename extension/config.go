@@ -6,6 +6,7 @@ import (
 	"github.com/muonoai/tether/broker"
 	"github.com/muonoai/tether/cluster"
 	"github.com/muonoai/tether/metering"
+	"github.com/muonoai/tether/placement"
 )
 
 // DefaultBasePath is where the REST API mounts when the config names no
@@ -79,6 +80,17 @@ type Config struct {
 	// the same thing.
 	Audit audit.Config `json:"audit" yaml:"audit"`
 
+	// Placement makes this node one cell among several, where every tenant
+	// lives in exactly one cell (tenant.Tenant.Cell): a CONNECT of a tenant
+	// that lives elsewhere gets 0x9C use another server with the home cell's
+	// Server Reference (3.1.1: server unavailable), a tenant that moves away
+	// has its clients here disconnected with 0x9D server moved, and an HTTP
+	// publish for it is 421. Off while placement.enabled is false, the
+	// default. On, placement.default_cell is required, and placement.cell
+	// unless cluster.cell names the node's cell. See placement.Config.
+	// WithPlacement sets the same thing.
+	Placement placement.Config `json:"placement" yaml:"placement"`
+
 	// RequireConfig makes Register fail when the app's config has no
 	// tether section.
 	RequireConfig bool `json:"-" yaml:"-"`
@@ -86,8 +98,8 @@ type Config struct {
 
 // DefaultConfig returns the base path "/tether", broker.DefaultConfig (TCP on
 // :1883, 1 MiB packets, 7 day session cap, 1 KiB topics),
-// cluster.DefaultConfig (off), and metering, entitlements and audit at their
-// packages' defaults (all off).
+// cluster.DefaultConfig (off), and metering, entitlements, audit and
+// placement at their packages' defaults (all off).
 func DefaultConfig() Config {
 	return Config{
 		BasePath:     DefaultBasePath,
@@ -96,5 +108,6 @@ func DefaultConfig() Config {
 		Metering:     metering.DefaultConfig(),
 		Entitlements: metering.DefaultEntitlementConfig(),
 		Audit:        audit.DefaultConfig(),
+		Placement:    placement.DefaultConfig(),
 	}
 }

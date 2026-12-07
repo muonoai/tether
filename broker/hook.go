@@ -229,6 +229,12 @@ func (h *hook) authorize(ctx context.Context, cl *mqtt.Client, pk packets.Packet
 		return nil, nil, h.refuse(cl, log, packets.ErrNotAuthorized, "tenant disabled", nil)
 	}
 
+	// A tenant lives in one cell, and its clients go there: nothing else
+	// about it is looked at here, its grants included.
+	if home, away := h.b.elsewhere(ident.Tenant); away {
+		return nil, nil, h.redirect(ctx, cl, log, home)
+	}
+
 	if !ident.ExpiresAt.IsZero() && !time.Now().Before(ident.ExpiresAt) {
 		return nil, nil, h.refuse(cl, log, packets.ErrBadUsernameOrPassword, "credentials expired", nil)
 	}
@@ -468,7 +474,11 @@ func v3ConnackCode(code packets.Code) byte {
 	switch code {
 	case packets.ErrBadUsernameOrPassword:
 		return packets.ErrMalformedUsernameOrPassword.Code // 0x04, bad user name or password
-	case packets.ErrServerUnavailable, packets.ErrQuotaExceeded, packets.ErrConnectionRateExceeded:
+	case packets.ErrServerUnavailable, packets.ErrQuotaExceeded, packets.ErrConnectionRateExceeded,
+		packets.ErrUseAnotherServer, packets.ErrServerMoved:
+		// 3.1.1 has no redirect: a client of a tenant in another cell is
+		// told the service is unavailable here and tries again, which
+		// lands it right once its DNS or SNI routing does.
 		return packets.Err3ServerUnavailable.Code
 	case packets.ErrClientIdentifierNotValid:
 		return packets.Err3ClientIdentifierNotValid.Code
@@ -687,7 +697,7 @@ func (h *hook) reject(cl *mqtt.Client, pk packets.Packet, code packets.Code) (pa
 func (h *hook) OnPacketEncode(cl *mqtt.Client, pk packets.Packet) packets.Packet {
 	switch pk.FixedHeader.Type {
 	case packets.Connack:
-		code, ok := h.b.state.takeRefusal(cl)
+		refused, ok := h.b.state.takeRefusal(cl)
 		if !ok {
 			// A cell node may have lowered its Maximum Packet Size to fit
 			// NATS (fitPacketSize), and mochi v2.7.9 never advertises the
@@ -751,10 +761,11 @@ func (h *hook) OnPacketEncode(cl *mqtt.Client, pk packets.Packet) packets.Packet
 		}
 
 		if cl.Properties.ProtocolVersion < 5 {
-			pk.ReasonCode = v3ConnackCode(code)
+			pk.ReasonCode = v3ConnackCode(refused.code)
 		} else {
-			pk.ReasonCode = code.Code
-			pk.Properties.ReasonString = code.Reason
+			pk.ReasonCode = refused.code.Code
+			pk.Properties.ReasonString = refused.code.Reason
+			pk.Properties.ServerReference = refused.ref
 		}
 
 		return pk
@@ -820,6 +831,16 @@ func (h *hook) OnPacketEncode(cl *mqtt.Client, pk packets.Packet) packets.Packet
 	case packets.Disconnect:
 		if cl.Properties.ProtocolVersion < 5 {
 			return unsendable(pk)
+		}
+
+		// A tenant moved to another cell: the client learns where
+		// (disconnectMoved).
+		if pk.ReasonCode == packets.ErrServerMoved.Code || pk.ReasonCode == packets.ErrUseAnotherServer.Code {
+			if st := h.b.state.get(cl); st != nil {
+				if ref := st.serverRef.Load(); ref != nil {
+					pk.Properties.ServerReference = *ref
+				}
+			}
 		}
 
 		return pk

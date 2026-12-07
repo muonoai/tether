@@ -1,6 +1,7 @@
 package api_test
 
 import (
+	"context"
 	"net/http"
 	"testing"
 
@@ -8,6 +9,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/muonoai/tether/api"
+	"github.com/muonoai/tether/broker"
 )
 
 func TestCellsCRUD(t *testing.T) {
@@ -90,4 +92,31 @@ func TestCellRoutesNeedTheCellService(t *testing.T) {
 	e := newEnvWith(t, func(s *api.Services) { s.Cells = nil })
 
 	expect(t, e.do(http.MethodGet, "/tether/v1/cells", nil), http.StatusNotFound)
+}
+
+// An HTTP publish for a tenant that lives in another cell is 421: its
+// subscribers read that cell's log, not this one's.
+func TestPublishInAnotherCellIsMisdirected(t *testing.T) {
+	e := newEnvWith(t, func(s *api.Services) {
+		cfg := broker.DefaultConfig()
+		cfg.TCPAddress = "127.0.0.1:0"
+
+		b, err := broker.New(cfg, broker.Deps{
+			Auth: s.Auth, Perms: s.Perms, Limits: s.Limits,
+			Placement: &broker.Placement{Cell: "west", DefaultCell: "east"},
+		})
+		require.NoError(t, err)
+		require.NoError(t, b.Start(t.Context()))
+		t.Cleanup(func() { _ = b.Stop(context.Background()) })
+
+		s.Broker = b
+	})
+
+	tid := e.createTenant("aorg_1", nil)
+	d := e.provision(tid, "pump", nil)
+	e.grant(tid, "aorg_1", d, "up", []string{"up/#"}, nil)
+
+	r := expect(t, e.publish(d.username, d.password, map[string]any{"topic": "up/x", "payload": b64("1")}),
+		http.StatusMisdirectedRequest)
+	assert.Contains(t, string(r.body), "east")
 }

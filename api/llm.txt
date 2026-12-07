@@ -35,6 +35,8 @@ All under `/v1/tenants`, except the cell registry under `/v1/cells`. Lists are `
 | `GET /:tenantId/retained?filter=` | default filter `#`; invalid filter 400 |
 | `DELETE /:tenantId/retained?topic=` | 204; nothing retained there is 404 |
 | `PUT /:tenantId/cell` | body `{cell}`; 200 with the tenant. `service.Tenants.Place` (unregistered cell 400) and then `Broker.UpdateTenant`, so a node outside the new cell disconnects the tenant's clients with 0x9D server moved. |
+| `POST /:tenantId/release` | on a node of the cell the tenant left: `Broker.ReleaseTenant` with the tenant as stored. 200 `{sessions, retained: [{topic, payload, qos}], log_purged, error?}`: `error` is set (and logged) when a step failed, and running it again finishes. 409 while the tenant lives in this node's cell or placement is off; 503 while the broker is stopped. Mounted with Cells. |
+| `POST /:tenantId/retained/import` | on a node of the tenant's new cell: body `{messages: [...]}`, the `retained` a release returned. 200 `{imported, error?}` (`Broker.ImportRetained`: a topic already retained here is kept as it is). 409 when the tenant lives in another cell. Mounted with Cells. |
 | `POST /v1/cells` | body `{name, server_reference, address}`; 201 with the cell. Bad name or field 400, a registered name 409. |
 | `GET /v1/cells`, `GET /v1/cells/:cell` | list (by name, not paged), get |
 | `PATCH /v1/cells/:cell` | body `{server_reference, address}`, absent fields untouched |
@@ -45,6 +47,16 @@ All under `/v1/tenants`, except the cell registry under `/v1/cells`. Lists are `
 Revoke, delete and rotate do not call the broker themselves: the keysmith plugin events (`events/`) disconnect, end pre-rotation connections at the grace end, and evict, and the device service deletes a pinned device's session. The API does not duplicate that.
 
 Every route that calls the broker (clients, kick, sessions, retained, stats, publish) is 503 while `Broker.Running()` is false. Tenant PATCH and DELETE are not gated: `UpdateTenant` is a no-op on a stopped broker, and the store write is the point.
+
+## Moving a tenant between cells
+
+Three calls, in order:
+
+1. `PUT /v1/tenants/:tenantId/cell {cell}` on any node. The tenant's new cell is in the control plane. Nodes of the old cell disconnect its clients with 0x9D server moved and the new cell's Server Reference: at once on a node of the cell that took the call (its control bus), within `placement.sweep_interval` elsewhere. Every other cell redirects its CONNECTs (0x9C; 3.1.1 server unavailable).
+2. `POST /v1/tenants/:tenantId/release` on a node of the old cell. Its sessions (subscriptions, queued messages, held wills), retained messages and log entries there are deleted, and the retained messages come back in the answer.
+3. `POST /v1/tenants/:tenantId/retained/import {messages}` on a node of the new cell, with the answer's `retained`.
+
+Sessions and queued messages do not move: clients start fresh sessions in the new cell (session present 0) and subscribe again, as the design has it for a move from one node to a cell. Until step 2 the old cell keeps the tenant's state, and a move back before then finds it there.
 
 ## Audit
 
@@ -66,6 +78,8 @@ Most routes are wrapped where they're registered (`audited(a, describe, handler)
 | `DELETE .../retained?topic=` | `admin.retained.delete` | `target` the topic |
 | `PUT /:tenantId/cell` | `admin.tenant.place` | `target` the tenant; Meta `cell` the cell asked for |
 | `POST /v1/cells`, `PATCH`, `DELETE /v1/cells/:cell` | `admin.cell.create`, `update`, `delete` | `target` the cell name; no TenantID |
+| `POST /:tenantId/release` | `admin.tenant.release` | `target` the tenant |
+| `POST /:tenantId/retained/import` | `admin.retained.import` | `target` the tenant; Meta `messages` the count sent |
 
 ## Tenant scope
 
@@ -73,7 +87,7 @@ The tenant in the path is parsed (malformed is 400) and loaded (unknown is 404);
 
 ## POST /v1/publish
 
-Public. HTTP Basic: username is the key ID, password the raw key. Body `{"topic": string, "payload": base64, "qos": 0|1, "retain": bool}`; `payload` may be empty. Success is 200 `{"published": true}`. Order: running check, `Authenticate` (ClientID empty, Remote from the request), body checks, `topic.Valid`, a `$SYS` name in any casing refused (403), `Limits.AllowMessage` with the tenant's limits, `Entitlement.Allow(ctx, tenantID)` when set (ruling R22), `Perms.Load`, `acl.Compile` with the username, `CanPublish`, `Broker.DevicePublish` (inline, so no second ACL or rate check; counted as a message in for the tenant, in `Stats`, `$SYS/messages/received` and `tether_messages_in_total`).
+Public. HTTP Basic: username is the key ID, password the raw key. Body `{"topic": string, "payload": base64, "qos": 0|1, "retain": bool}`; `payload` may be empty. Success is 200 `{"published": true}`. Order: running check, `Authenticate` (ClientID empty, Remote from the request), body checks, `topic.Valid`, a `$SYS` name in any casing refused (403), the tenant's cell (`Broker.HomeCell`: a tenant that lives in another cell is 421 Misdirected Request "tenant lives in cell <name>", since its subscribers read that cell's log; `TestPublishInAnotherCellIsMisdirected`), `Limits.AllowMessage` with the tenant's limits, `Entitlement.Allow(ctx, tenantID)` when set (ruling R22), `Perms.Load`, `acl.Compile` with the username, `CanPublish`, `Broker.DevicePublish` (inline, so no second ACL or rate check; counted as a message in for the tenant, in `Stats`, `$SYS/messages/received` and `tether_messages_in_total`).
 
 - Entitlement (ruling R22, `entitled`): a tenant that may not connect may not publish over HTTP either. An error wrapping `broker.ErrNotEntitled` is 403 with the fixed text "not entitled" (the reason stays on the server), any other error is 503 "service unavailable" and is logged at Error; nil Entitlement checks nothing. `metering.Entitlements` answers a tenant with a remembered decision from memory (R14), so it is not a ledger call per publish; a tenant never asked about waits for one check, CheckTimeout at most. `TestPublishChecksEntitlement`, `TestPublishWithoutEntitlementChecksNothing`.
 - The rate limit runs before the entitlement and the grant lookup: `Perms.Load` asks warden, and a device over its budget must not be able to make it do that at will, so the tenant's budget bounds the load. A publish its grants refuse has still spent a token. There is no per-principal grants cache in Phase 1.

@@ -325,6 +325,49 @@ Create the database and a role that owns it first. Tether makes the tables itsel
 
 With `driver: postgres` the `server.sqlite_path` key is ignored and no SQLite file is made. Setting a DSN while the driver is `sqlite` is an error, since silently running on a local file would split a cell's state across hosts. `driver: postgresql` works too. We've run the tests that need a server against PostgreSQL 16 and 17. CI doesn't run them: nothing there sets `TETHER_TEST_POSTGRES`, so they skip.
 
+## Run several cells
+
+One cell has a ceiling: every NATS server in it holds every QoS 0 filter of every tenant. Past that you run more cells and put each tenant in exactly one of them. Cells never talk to each other. What they share is the control plane, the one PostgreSQL database that holds tenants, devices, keys and roles, so every node of every cell knows where each tenant lives.
+
+Turn placement on in every node's config. `default_cell` must be the same everywhere, since it's where a tenant with no cell lives:
+
+```yaml
+tether:
+  cluster:
+    cell: "east"
+  placement:
+    enabled: true
+    default_cell: "east"
+```
+
+Then register each cell once. `server_reference` is where a node of another cell sends an MQTT 5 client of this cell's tenants, and `address` is where the SNI router below forwards a connection to:
+
+```bash
+curl -X POST localhost:8081/tether/v1/cells -H "Authorization: Bearer $TETHER_ADMIN_TOKEN" \
+  -d '{"name": "west", "server_reference": "west.mqtt.example.com:8883", "address": "west-lb.internal:8883"}'
+```
+
+A tenant goes into a cell when you create it (`"cell": "west"`, or the default cell when you leave it out). When a client lands on the wrong cell, an MQTT 5 client gets CONNACK 0x9C, use another server, with the home cell's `server_reference`, and a client that follows server references reconnects there. MQTT 3.1.1 has no redirect, so a 3.1.1 client gets server unavailable and has to be sent to the right cell some other way. That's what SNI routing is for. Give the tenant a hostname (`"hostname": "acme.mqtt.example.com"`), point its devices at it, and route TLS by server name at your load balancer. If you'd rather not teach the balancer your tenants, any node can run an SNI router itself:
+
+```yaml
+  placement:
+    router:
+      listen: ":8884"
+      fallback_cell: "east"
+```
+
+The router never terminates TLS. It reads the server name from the ClientHello, looks up whose hostname it is and passes the connection, still encrypted, to that cell's `address`. A name it doesn't know goes to `fallback_cell`.
+
+### Moving a tenant
+
+Moving a tenant is three calls:
+
+1. `PUT /v1/tenants/{id}/cell` with `{"cell": "west"}`, on any node. The old cell disconnects the tenant's clients with 0x9D, server moved, and every other cell starts sending them to west. A node hears about it at once when the call landed in its own cell, and within `sweep_interval` (15 s) when it didn't.
+2. `POST /v1/tenants/{id}/release` on a node of the old cell. It deletes the tenant's sessions, retained messages and queued QoS 1 and 2 messages there, and answers with the retained messages.
+3. `POST /v1/tenants/{id}/retained/import` on a node of the new cell, with `{"messages": ...}` set to what the release returned. A topic that already has a retained message in the new cell keeps it.
+
+Sessions don't move. The tenant's clients start fresh sessions in the new cell and subscribe again, and whatever was queued for an offline session in the old cell is gone once you release it. Until you do, the old cell keeps all of it, so a move you take back before step 2 loses nothing.
+
 ## Billing and audit
 
 Tether can bill each tenant through [Ledger](https://github.com/xraph/ledger), refuse a tenant whose plan doesn't cover it, and keep an audit trail in [Chronicle](https://github.com/xraph/chronicle). The three parts are separate, and all of them are off until you turn them on:
@@ -444,7 +487,7 @@ In your own app the `tether:` block goes under `extensions.tether` (or a top-lev
 
 Everything in [Why Tether?](#why-tether) works on one node and in a cell. What isn't there yet:
 
-- More than one cell. A cell is one NATS deployment; spreading tenants over several cells comes later.
+- Moving a tenant's sessions between cells. A moved tenant's clients start fresh sessions in their new cell.
 - `max_sessions` across a cell. Connection and rate limits already cover the whole cell, but `max_sessions` still counts per node.
 - Per-tenant caps on retained messages and subscriptions. A tenant can hold as many of either as its devices' grants allow, bounded only by the packet and topic limits.
 - A cell view in the dashboard. `overview.stats` reports one node at a time, and there's no page yet for the cell's nodes, its live rates or how much of its quota a tenant is using.
