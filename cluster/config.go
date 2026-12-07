@@ -117,6 +117,18 @@ type Config struct {
 	// split stay split until they are written again, so do not go back to
 	// such a release once it is on.
 	SplitSessions bool `yaml:"split_sessions" json:"split_sessions"`
+	// CursorCheckpoints stops this node writing the cursor of each session
+	// that keeps up with its tenant's log. The node writes one checkpoint a
+	// second instead, per group of tenants, with the lowest cursor of those
+	// sessions in each tenant, and their records name it (FollowRecord). The
+	// next owner of such a session folds the checkpoint into the record when
+	// it takes it over. A session that falls behind, ends or changes is
+	// written as before, and a following one is still written every 10
+	// minutes, so a node that cannot read the checkpoint only replays more.
+	// Every node reads checkpoints whatever this says. Under a broker with
+	// Members the node starts following only while every live node can
+	// read them (Checkpoints.Gate).
+	CursorCheckpoints bool `yaml:"cursor_checkpoints" json:"cursor_checkpoints"`
 	// PinnedTenants reserves this node for the tenants it lists, by Tether
 	// tenant ID: a large tenant gets a set of nodes of its own, the nodes
 	// that list it. Its clients belong on that set, so only those nodes run
@@ -443,3 +455,7 @@ func (c Config) MembersBucket() string { return "tether-members-" + strings.ToLo
 
 // LoadBucket is the KV bucket of per-node load reports, keyed by node ID.
 func (c Config) LoadBucket() string { return "tether-load-" + strings.ToLower(c.Cell) }
+
+// CursorsBucket is the KV bucket of cursor checkpoints, keyed by node,
+// start time and part (Checkpoints).
+func (c Config) CursorsBucket() string { return "tether-cursors-" + strings.ToLower(c.Cell) }

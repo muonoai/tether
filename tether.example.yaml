@@ -179,6 +179,11 @@ tether:
   #                         # ownership key; every node reads both layouts, and sessions
   #                         # are written whole while a live node runs an older release.
   #                         # Once it is on, do not go back to such a release
+  #   cursor_checkpoints: false # sessions that keep up with their tenant's log stop
+  #                             # writing their cursor each second; the node writes one
+  #                             # checkpoint a second instead, and whoever takes such a
+  #                             # session over folds it in. Waits while a live node runs
+  #                             # an older release, which would only replay more
   #
   #   # Large-tenant pinning. A node that lists tenants serves only them while
   #   # any node of their set is up; the other tenants go to the nodes that

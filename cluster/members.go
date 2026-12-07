@@ -41,8 +41,12 @@ const (
 // layout (sessions_layout.go), whatever its own Config.SplitSessions says.
 const capSplitSessions = "split_sessions"
 
+// capCursorCheckpoints is the capability of a node that folds a cursor
+// checkpoint into a session record that names one (checkpoints.go).
+const capCursorCheckpoints = "cursor_checkpoints"
+
 // nodeCaps is what this release puts in its heartbeat's caps.
-var nodeCaps = []string{capSplitSessions}
+var nodeCaps = []string{capSplitSessions, capCursorCheckpoints}
 
 // heartbeat is the value of a node's key in the members bucket. Caps lists
 // what the node's release can read that an older one cannot; a release from
@@ -79,6 +83,8 @@ type peerState struct {
 	dead      bool
 	// split is whether its last heartbeat listed capSplitSessions.
 	split bool
+	// caps is its last heartbeat's caps, never changed in place.
+	caps []string
 	// addr and tenants are from its last heartbeat (heartbeat.Addr and
 	// heartbeat.Tenants). tenants is never changed in place: each heartbeat
 	// brings a new slice.
@@ -450,6 +456,14 @@ func (m *Members) IsLeaderFor(deadNode string) bool {
 // release still counts. Sessions asks it before each write in the split
 // layout (Sessions.GateSplit).
 func (m *Members) allRead() bool {
+	return m.allHave(capSplitSessions)
+}
+
+// allHave reports whether every node of the cell has capability, as far as
+// this node can tell: it is running and not fenced, and every peer it has
+// not declared dead listed capability in its last heartbeat. allRead is
+// allHave(capSplitSessions).
+func (m *Members) allHave(capability string) bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
@@ -458,7 +472,7 @@ func (m *Members) allRead() bool {
 	}
 
 	for _, p := range m.peers {
-		if !p.dead && !p.split {
+		if !p.dead && !slices.Contains(p.caps, capability) {
 			return false
 		}
 	}
@@ -875,7 +889,7 @@ func (m *Members) observe(e jetstream.KeyValueEntry) {
 	p, ok := m.peers[id]
 	if !ok {
 		m.peers[id] = &peerState{
-			lastSeen: now, startedAt: hb.StartedAt, rev: e.Revision(), split: split,
+			lastSeen: now, startedAt: hb.StartedAt, rev: e.Revision(), split: split, caps: hb.Caps,
 			addr: hb.Addr, tenants: hb.Tenants,
 		}
 
@@ -909,6 +923,7 @@ func (m *Members) observe(e jetstream.KeyValueEntry) {
 	p.startedAt = hb.StartedAt
 	p.rev = e.Revision()
 	p.split = split
+	p.caps = hb.Caps
 	p.addr = hb.Addr
 	p.tenants = hb.Tenants
 }

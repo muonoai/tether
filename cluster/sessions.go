@@ -77,6 +77,13 @@ type SessionRecord struct {
 	// otherwise (sessions_layout.go). Records Sessions returns carry their
 	// state either way; keep StateRev as it came when writing one back.
 	StateRev uint64 `json:"state_rev,omitempty"`
+	// Follow, when set, says the session kept up with its tenant's log on
+	// another node's watch: its cursor is at least that node's checkpoint for
+	// its tenant from generation Follow.Gen on, while the record is still at
+	// Follow.Epoch (checkpoints.go). Resolve folds the checkpoint in. Cursor
+	// still counts on its own, and the owner writes it every 10 minutes, so a
+	// reader that cannot resolve the checkpoint only replays more.
+	Follow *FollowRecord `json:"follow,omitempty"`
 }
 
 // SubRecord is one subscription of a session.
