@@ -1,6 +1,6 @@
 # Paho interoperability run
 
-This directory has what you need to run the Eclipse Paho interoperability suite against Tether, on one node or on a three-node cell. The results of the first run are in [RESULTS.md](RESULTS.md).
+This directory has what you need to run the Eclipse Paho interoperability suite against Tether, on one node or on a three-node cell. The latest results, and how they compare with the first run, are in [RESULTS.md](RESULTS.md).
 
 Nothing here runs with `go test ./...`. The harness is a plain `main` package, and the Python files only run when you start them.
 
@@ -43,7 +43,7 @@ The suite sends no username and no password, so the harness authenticates any cl
 
 `spread_proxy.py` relays MQTT and logs every packet as hex with its direction. Point the suite at it when you need to see what the broker sent. Give it several target ports and it rotates connections across them.
 
-`probe_will_delay.py` reproduces the lost delayed will described in RESULTS.md. Start `main.go` in cell mode, then run `python3 -I probe_will_delay.py /path/to/paho-testing 18831 2 5` (session expiry 2 seconds, will delay 5 seconds). Run it against `-mode single` too and compare.
+`probe_will_delay.py` reproduces the lost delayed will that RESULTS.md describes, which `f073d7e` fixed. Use it to check the fix still holds. Start `main.go` in cell mode, then run `python3 -I probe_will_delay.py /path/to/paho-testing 18831 2 5` (session expiry 2 seconds, will delay 5 seconds). Run it against `-mode single` too and compare.
 
 ## Things that trip people up
 
