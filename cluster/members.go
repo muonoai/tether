@@ -6,7 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"sort"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -50,6 +52,11 @@ type heartbeat struct {
 	StartedAt time.Time `json:"started_at"`
 	Seq       uint64    `json:"seq"`
 	Caps      []string  `json:"caps,omitempty"`
+	// Addr and Tenants are the node's Config.Advertise and
+	// Config.PinnedTenants, for placement (Members.Nodes). A release that
+	// does not know them reads past them.
+	Addr    string   `json:"addr,omitempty"`
+	Tenants []string `json:"tenants,omitempty"`
 }
 
 // has reports whether the heartbeat lists capability.
@@ -72,6 +79,11 @@ type peerState struct {
 	dead      bool
 	// split is whether its last heartbeat listed capSplitSessions.
 	split bool
+	// addr and tenants are from its last heartbeat (heartbeat.Addr and
+	// heartbeat.Tenants). tenants is never changed in place: each heartbeat
+	// brings a new slice.
+	addr    string
+	tenants []string
 }
 
 const (
@@ -149,6 +161,8 @@ func NewMembers(c *Conn, cfg Config) *Members {
 	if cfg.Lease <= 0 {
 		cfg.Lease = DefaultLease
 	}
+
+	cfg.PinnedTenants = slices.Clone(cfg.PinnedTenants)
 
 	ctx, cancel := context.WithCancel(context.Background())
 
@@ -355,6 +369,33 @@ func (m *Members) Live() []string {
 	return m.liveLocked("")
 }
 
+// Nodes returns the nodes this node believes are alive, the same set as Live
+// and sorted the same way, each with the address and pinned tenants of its
+// last heartbeat; this node's own come from its Config and have Self set. A
+// fenced node cannot see the cell and returns nil. The slices in the result
+// are shared: do not change them.
+func (m *Members) Nodes() []Node {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	if m.fenced {
+		return nil
+	}
+
+	out := make([]Node, 0, len(m.peers)+1)
+	out = append(out, Node{ID: m.cfg.NodeID, Addr: m.cfg.Advertise, Tenants: m.cfg.PinnedTenants, Self: true})
+
+	for id, p := range m.peers {
+		if !p.dead {
+			out = append(out, Node{ID: id, Addr: p.addr, Tenants: p.tenants})
+		}
+	}
+
+	slices.SortFunc(out, func(a, b Node) int { return strings.Compare(a.ID, b.ID) })
+
+	return out
+}
+
 // Dead returns the peers this node has declared dead and not heard from
 // since, sorted. A dead peer stays in it until it heartbeats again, so a
 // caller that missed or lost the OnPeerDead work for one can find it here
@@ -467,7 +508,10 @@ func (m *Members) putTimeout() time.Duration {
 func (m *Members) renew(ctx context.Context) error {
 	m.mu.Lock()
 	m.seq++
-	hb := heartbeat{NodeID: m.cfg.NodeID, StartedAt: m.startedAt, Seq: m.seq, Caps: nodeCaps}
+	hb := heartbeat{
+		NodeID: m.cfg.NodeID, StartedAt: m.startedAt, Seq: m.seq, Caps: nodeCaps,
+		Addr: m.cfg.Advertise, Tenants: m.cfg.PinnedTenants,
+	}
 	m.mu.Unlock()
 
 	data, err := json.Marshal(hb)
@@ -830,7 +874,10 @@ func (m *Members) observe(e jetstream.KeyValueEntry) {
 
 	p, ok := m.peers[id]
 	if !ok {
-		m.peers[id] = &peerState{lastSeen: now, startedAt: hb.StartedAt, rev: e.Revision(), split: split}
+		m.peers[id] = &peerState{
+			lastSeen: now, startedAt: hb.StartedAt, rev: e.Revision(), split: split,
+			addr: hb.Addr, tenants: hb.Tenants,
+		}
 
 		m.logger.Info("peer seen", "peer", id)
 
@@ -862,6 +909,8 @@ func (m *Members) observe(e jetstream.KeyValueEntry) {
 	p.startedAt = hb.StartedAt
 	p.rev = e.Revision()
 	p.split = split
+	p.addr = hb.Addr
+	p.tenants = hb.Tenants
 }
 
 // warnOldLocked logs, on a node configured for the split session layout,
