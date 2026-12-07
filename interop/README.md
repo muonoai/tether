@@ -1,6 +1,6 @@
 # Paho interoperability run
 
-This directory has what you need to run the Eclipse Paho interoperability suite against Tether, on one node or on a three-node cell. The latest results, and how they compare with the first run, are in [RESULTS.md](RESULTS.md).
+This directory has what you need to run the Eclipse Paho interoperability suite against Tether, on one node or on a three-node cell. The latest results, and how they compare with the earlier runs, are in [RESULTS.md](RESULTS.md).
 
 Nothing here runs with `go test ./...`. The harness is a plain `main` package, and the Python files only run when you start them.
 
@@ -37,7 +37,7 @@ Flags worth knowing:
 | `-grant` | `#` | comma-separated filters granted for publish and subscribe |
 | `-log-level` | `info` | `debug` is very noisy; mochi prints whole packets |
 
-The suite sends no username and no password, so the harness authenticates any client into one tenant with `auth.NewStatic` (keyed on the empty username) and grants everything in `-grant`. A `#` grant never covers a topic that starts with `$`. That matters for `test_dollar_topics`: pass `-grant '#,$TopicA/#'` and it passes.
+The suite sends no username and no password, so the harness authenticates any client into one tenant with `auth.NewStatic` (keyed on the empty username) and grants everything in `-grant`. A `#` grant never covers a topic that starts with `$`. That matters for `test_dollar_topics`: pass `-grant '#,$TopicA/#'` and it passes. Without it the 5.0 test passes anyway, and the 3.1.1 one fails because the refused publish closes the connection.
 
 `run_suite.py` imports one of the suite's test modules and runs it with a per-test timeout (120 seconds by default). It prints `RESULT <ok|FAIL|ERROR|TIMEOUT|skip> <test>` for every test. The suite's own `__main__` blocks parse the host and port in ways that fight with unittest, which is why this wrapper exists. Use `--only test_name` (repeatable) to run a few tests, and `--timeout` to shorten the wait.
 
@@ -47,7 +47,7 @@ The suite sends no username and no password, so the harness authenticates any cl
 
 ## Things that trip people up
 
-Each run needs a fresh broker. The suite leaves retained messages and sessions behind, and `test_retained_message` fails before it cleans up, which then breaks `test_subscribe_identifiers`. `run.sh` starts a new broker for every run.
+Each run needs a fresh broker. The suite leaves retained messages and sessions behind, and a test that fails before its own cleanup leaves them for the next one: when `test_retained_message` failed, it broke `test_subscribe_identifiers` too. `run.sh` starts a new broker for every run.
 
 `test_subscribe_failure` can't pass with this harness. It wants a topic (`test/nosubscribe`) that the broker refuses, and Tether's grants only allow, so a `#` grant can't carve out an exception.
 
