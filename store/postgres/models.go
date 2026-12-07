@@ -7,6 +7,7 @@ import (
 
 	"github.com/xraph/grove"
 
+	"github.com/muonoai/tether/cell"
 	"github.com/muonoai/tether/device"
 	"github.com/muonoai/tether/id"
 	"github.com/muonoai/tether/tenant"
@@ -25,8 +26,20 @@ type tenantModel struct {
 	Name       string    `grove:"name,notnull"`
 	Enabled    bool      `grove:"enabled,notnull"`
 	Limits     string    `grove:"limits,notnull"` // JSON object
+	Cell       string    `grove:"cell,notnull"`
+	Hostname   string    `grove:"hostname,notnull"`
 	CreatedAt  time.Time `grove:"created_at,notnull"`
 	UpdatedAt  time.Time `grove:"updated_at,notnull"`
+}
+
+type cellModel struct {
+	grove.BaseModel `grove:"table:tether_cells"`
+
+	Name            string    `grove:"name,pk"`
+	ServerReference string    `grove:"server_reference,notnull"`
+	Address         string    `grove:"address,notnull"`
+	CreatedAt       time.Time `grove:"created_at,notnull"`
+	UpdatedAt       time.Time `grove:"updated_at,notnull"`
 }
 
 type deviceModel struct {
@@ -60,6 +73,8 @@ func tenantToModel(t *tenant.Tenant, created, updated time.Time) (*tenantModel, 
 		Name:       t.Name,
 		Enabled:    t.Enabled,
 		Limits:     string(limits),
+		Cell:       t.Cell,
+		Hostname:   t.Hostname,
 		CreatedAt:  created,
 		UpdatedAt:  updated,
 	}, nil
@@ -83,6 +98,8 @@ func tenantFromModel(m *tenantModel) (*tenant.Tenant, error) {
 		Name:       m.Name,
 		Enabled:    m.Enabled,
 		Limits:     limits,
+		Cell:       m.Cell,
+		Hostname:   m.Hostname,
 		CreatedAt:  m.CreatedAt.UTC(),
 		UpdatedAt:  m.UpdatedAt.UTC(),
 	}, nil
@@ -145,5 +162,25 @@ func deviceFromModel(m *deviceModel) (*device.Device, error) {
 		Metadata:  metadata,
 		CreatedAt: m.CreatedAt.UTC(),
 		UpdatedAt: m.UpdatedAt.UTC(),
+	}, nil
+}
+
+func cellToModel(c *cell.Cell, created, updated time.Time) *cellModel {
+	return &cellModel{
+		Name:            c.Name,
+		ServerReference: c.ServerReference,
+		Address:         c.Address,
+		CreatedAt:       created,
+		UpdatedAt:       updated,
+	}
+}
+
+func cellFromModel(m *cellModel) (*cell.Cell, error) {
+	return &cell.Cell{
+		Name:            m.Name,
+		ServerReference: m.ServerReference,
+		Address:         m.Address,
+		CreatedAt:       m.CreatedAt.UTC(),
+		UpdatedAt:       m.UpdatedAt.UTC(),
 	}, nil
 }

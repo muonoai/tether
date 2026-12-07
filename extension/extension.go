@@ -341,6 +341,7 @@ func (e *Extension) Start(ctx context.Context) error {
 		Tenants: tenants,
 		Devices: service.NewDevices(st, tenants, ks, service.NewWardenRoles(wd),
 			service.WithSessions(b), service.WithLogger(slogger)),
+		Cells:             service.NewCells(st),
 		Roles:             perm.NewRoles(wd),
 		Broker:            b,
 		Auth:              authn,

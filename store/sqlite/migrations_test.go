@@ -2,6 +2,7 @@ package sqlite_test
 
 import (
 	"path/filepath"
+	"slices"
 	"sync"
 	"testing"
 
@@ -17,13 +18,19 @@ import (
 	"github.com/muonoai/tether/tenant"
 )
 
-// shippedMigrations is every migration a released database may have
-// recorded, as group/version/name. The orchestrator matches on group and
-// version, so these must never change.
-var shippedMigrations = []string{
+// legacyShipped is what the bd522ed code shipped, before the per-file
+// layout, as group/version/name.
+var legacyShipped = []string{
 	"tether/20261022000001/create_tenants",
 	"tether/20261022000002/create_devices",
 }
+
+// shippedMigrations is every migration a released database may have
+// recorded, as group/version/name. The orchestrator matches on group and
+// version, so these must never change.
+var shippedMigrations = append(slices.Clone(legacyShipped),
+	"tether/20261207000001/place_tenants_in_cells",
+)
 
 func migrationIDs(g *migrate.Group) []string {
 	ms := g.Migrations()
@@ -40,7 +47,7 @@ func migrationIDs(g *migrate.Group) []string {
 // had, so a database migrated before the move sees them as applied.
 func TestMigrationsKeepTheirVersionsAndNames(t *testing.T) {
 	assert.Equal(t, "tether", sqlite.Migrations.Name())
-	assert.Equal(t, shippedMigrations, migrationIDs(legacyMigrations()), "the legacy copy drifted from bd522ed")
+	assert.Equal(t, legacyShipped, migrationIDs(legacyMigrations()), "the legacy copy drifted from bd522ed")
 	assert.Equal(t, shippedMigrations, migrationIDs(sqlite.Migrations))
 
 	for _, m := range sqlite.Migrations.Migrations() {
@@ -76,34 +83,50 @@ func appliedRows(t *testing.T, db *grove.DB) []string {
 	return out
 }
 
-// A database the bd522ed code migrated, with data in it, needs nothing from
-// the per-file group: no migration applies and no row in grove_migrations
-// changes.
-func TestMigrateOnALegacyDatabaseIsANoOp(t *testing.T) {
+// A database the bd522ed code migrated, with data in it, runs none of the
+// bd522ed versions again: only the migrations added after them apply, the
+// rows grove_migrations held stay as they were, and the data survives with
+// no cell and no hostname.
+func TestMigrateOnALegacyDatabaseRunsOnlyLaterMigrations(t *testing.T) {
 	ctx := t.Context()
 	s := openStore(t)
 	db := s.DB()
 
 	res, err := migrate.NewOrchestrator(newExecutor(t, db), legacyMigrations()).Migrate(ctx)
 	require.NoError(t, err)
-	require.Len(t, res.Applied, len(shippedMigrations))
+	require.Len(t, res.Applied, len(legacyShipped))
 
-	tn := &tenant.Tenant{ID: id.NewTenantID(), AppID: "app", ExternalID: "org", Name: "Legacy", Enabled: true}
-	require.NoError(t, s.CreateTenant(ctx, tn))
+	tid := id.NewTenantID()
+	_, err = newExecutor(t, db).Exec(ctx, `INSERT INTO tether_tenants (id, app_id, external_id, name, enabled, limits, created_at, updated_at) VALUES (?, 'app', 'org', 'Legacy', 1, '{}', 1, 1)`, tid.String())
+	require.NoError(t, err)
 
 	before := appliedRows(t, db)
-	require.Len(t, before, len(shippedMigrations))
+	require.Len(t, before, len(legacyShipped))
 
 	res, err = migrate.NewOrchestrator(newExecutor(t, db), sqlite.Migrations).Migrate(ctx)
 	require.NoError(t, err)
-	assert.Empty(t, res.Applied)
+
+	applied := make([]string, 0, len(res.Applied))
+	for _, m := range res.Applied {
+		applied = append(applied, m.Group+"/"+m.Version+"/"+m.Name)
+	}
+
+	assert.Equal(t, shippedMigrations[len(legacyShipped):], applied)
+
+	after := appliedRows(t, db)
+	assert.Equal(t, before, after[:len(before)])
 
 	require.NoError(t, s.Migrate(ctx))
-	assert.Equal(t, before, appliedRows(t, db))
+	assert.Equal(t, after, appliedRows(t, db))
 
-	got, err := s.GetTenant(ctx, tn.ID)
+	got, err := s.GetTenant(ctx, tid)
 	require.NoError(t, err)
 	assert.Equal(t, "Legacy", got.Name)
+	assert.Empty(t, got.Cell)
+	assert.Empty(t, got.Hostname)
+
+	tn := &tenant.Tenant{ID: id.NewTenantID(), AppID: "app", ExternalID: "org2", Name: "New", Enabled: true, Cell: "east", Hostname: "new.example.com"}
+	require.NoError(t, s.CreateTenant(ctx, tn))
 }
 
 // Several pools on one fresh file, migrating at once, take turns on grove's

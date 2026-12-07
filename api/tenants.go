@@ -20,6 +20,8 @@ type createTenantRequest struct {
 	ExternalID string        `json:"external_id"`
 	Name       string        `json:"name,omitempty"`
 	Limits     tenant.Limits `json:"limits,omitempty"`
+	Cell       string        `json:"cell,omitempty"`
+	Hostname   string        `json:"hostname,omitempty"`
 }
 
 // pageRequest binds the paging query of the list routes.
@@ -40,6 +42,7 @@ type updateTenantRequest struct {
 	Name     *string        `json:"name"`
 	Enabled  *bool          `json:"enabled"`
 	Limits   *tenant.Limits `json:"limits"`
+	Hostname *string        `json:"hostname"`
 }
 
 func (a *API) registerTenants(r forge.Router) error {
@@ -50,7 +53,7 @@ func (a *API) registerTenants(r forge.Router) error {
 		g.GET("", a.listTenants, forge.WithName("listTenants"), forge.WithSummary("List tenants")),
 		g.GET("/:tenantId", a.getTenant, forge.WithName("getTenant"), forge.WithSummary("Get a tenant")),
 		g.PATCH("/:tenantId", audited(a, tenantUpdated, a.updateTenant), forge.WithName("updateTenant"),
-			forge.WithSummary("Update a tenant's name, enabled flag or limits")),
+			forge.WithSummary("Update a tenant's name, enabled flag, limits or hostname")),
 		g.DELETE("/:tenantId", a.deleteTenant, forge.WithName("deleteTenant"),
 			forge.WithSummary("Delete a tenant that has no devices")),
 	)
@@ -81,6 +84,8 @@ func (a *API) create(c forge.Context, req *createTenantRequest, ev *audit.Event)
 		ExternalID: req.ExternalID,
 		Name:       req.Name,
 		Limits:     req.Limits,
+		Cell:       req.Cell,
+		Hostname:   req.Hostname,
 	})
 	if err != nil {
 		return a.fail("create tenant", err)
@@ -126,9 +131,10 @@ func (a *API) updateTenant(c forge.Context, req *updateTenantRequest) (*tenant.T
 	}
 
 	updated, err := a.Tenants.Update(c.Context(), tn.ID, service.UpdateTenantInput{
-		Name:    req.Name,
-		Enabled: req.Enabled,
-		Limits:  req.Limits,
+		Name:     req.Name,
+		Enabled:  req.Enabled,
+		Limits:   req.Limits,
+		Hostname: req.Hostname,
 	})
 	if err != nil {
 		return nil, a.fail("update tenant", err)

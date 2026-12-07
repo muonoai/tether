@@ -1,0 +1,14 @@
+# tether/cell
+
+Import: github.com/muonoai/tether/cell
+
+The control plane's cell registry: model and store interface. Imports nothing from tether, so `tenant` and the root package can import it.
+
+A cell is a group of broker nodes on one NATS cluster (`cluster.Config.Cell`). Every tenant lives in exactly one cell (`tenant.Tenant.Cell`), and this record says how a client reaches each cell.
+
+- `Cell{Name, ServerReference, Address string; CreatedAt, UpdatedAt time.Time}`.
+  - `Name` is the `cluster.cell` its nodes run with: 1 to 16 lowercase letters and digits (`MaxNameLength`, `CheckName(name)`).
+  - `ServerReference` is what a node of another cell puts in the MQTT 5 Server Reference property of a redirect (CONNACK 0x9C, DISCONNECT 0x9D) for this cell's tenants, usually `host:port` of the cell's public endpoint. MQTT leaves the format to the deployment, and a space-separated list is allowed. Empty redirects without a reference.
+  - `Address` is the `host:port` an SNI router forwards a TLS connection for one of the cell's tenants to. Empty leaves the cell out of the router.
+- `(*Cell).Validate()`: nil, a bad name, a control character in either string, or a space in `Address`. Plain error; stores wrap it with `tether.ErrInvalidInput`.
+- `Store`: `CreateCell` (existing name `ErrConflict`; fills or normalises timestamps like the tenant store), `GetCell`, `UpdateCell` (keeps `CreatedAt`, bumps `UpdatedAt`, writes both back), `DeleteCell` (does not look at tenants; `service.Cells.Delete` refuses a cell with tenants), `ListCells` (by name). Missing is `tether.ErrNotFound`. Every backend passes `store/storetest`.

@@ -48,7 +48,9 @@ func names(ms []*forge.MigrationInfo) []string {
 	return out
 }
 
-var shipped = []string{"20261022000001_create_tenants", "20261022000002_create_devices"}
+var shipped = []string{
+	"20261022000001_create_tenants", "20261022000002_create_devices", "20261207000001_place_tenants_in_cells",
+}
 
 // Without central migrations Start migrates the store, and the forge
 // migrate commands see Tether's group through MigratableExtension.

@@ -4,10 +4,11 @@ Import: github.com/muonoai/tether/service
 
 Tenant and device management.
 
-`NewTenants(s store.Store, opts ...TenantsOption) *Tenants`. Option `WithEvictHook(fn func(id.TenantID))`: fn hears every eviction of the resolve cache (Update, on both sides of its write; Delete; Evict, which a cell's tenant.updated calls), after the service's lock is released, on the caller's goroutine. The extension hangs its metering and audit tenant cache off it. `TestEvictHookHearsEveryEviction`. Methods:
-- `Create(ctx, CreateTenantInput{AppID, ExternalID, Name string; Limits tenant.Limits})`: new tenants are enabled. Empty AppID or ExternalID wraps `tether.ErrInvalidInput`; an ExternalID already used by another tenant, under this app or any other, wraps `tether.ErrConflict` (keysmith and warden isolate by tenant ID alone, so two tenants must never share one). The check scans every tenant and a mutex serialises `Create` within a process; it is not atomic across nodes sharing a store. `Update` cannot change ExternalID, so it needs no check.
+`NewTenants(s store.Store, opts ...TenantsOption) *Tenants`. Option `WithDefaultCell(cell string)`: Create places a tenant that names no cell there (it must be registered). Option `WithEvictHook(fn func(id.TenantID))`: fn hears every eviction of the resolve cache (Update, on both sides of its write; Delete; Evict, which a cell's tenant.updated calls), after the service's lock is released, on the caller's goroutine. The extension hangs its metering and audit tenant cache off it. `TestEvictHookHearsEveryEviction`. Methods:
+- `Create(ctx, CreateTenantInput{AppID, ExternalID, Name string; Limits tenant.Limits; Cell, Hostname string})`: new tenants are enabled. `Cell` must be a registered cell (else `ErrInvalidInput`); empty takes the `WithDefaultCell` cell, or none. `Hostname` is lowercased and checked with `tenant.CheckHostname` (`ErrInvalidInput`); one another tenant holds is `ErrConflict` from the store. Empty AppID or ExternalID wraps `tether.ErrInvalidInput`; an ExternalID already used by another tenant, under this app or any other, wraps `tether.ErrConflict` (keysmith and warden isolate by tenant ID alone, so two tenants must never share one). The check scans every tenant and a mutex serialises `Create` within a process; it is not atomic across nodes sharing a store. `Update` cannot change ExternalID, so it needs no check.
 - `Get(ctx, id.TenantID)`, `List(ctx, tenant.ListFilter)`.
-- `Update(ctx, id.TenantID, UpdateTenantInput{Name *string; Enabled *bool; Limits *tenant.Limits})`: nil fields are untouched; evicts the resolve cache.
+- `Update(ctx, id.TenantID, UpdateTenantInput{Name *string; Enabled *bool; Limits *tenant.Limits; Hostname *string})`: nil fields are untouched, `Hostname` "" clears it; evicts the resolve cache. It never changes the cell.
+- `Place(ctx, id.TenantID, cell string) (*tenant.Tenant, error)`: moves the tenant to a registered cell (unregistered or malformed is `ErrInvalidInput`), evicting the resolve cache on both sides of the write like Update. Already there: returns the tenant and writes nothing. It only records the placement: hand the result to `Broker.UpdateTenant` so the old cell disconnects the tenant's clients, and run `Broker.ReleaseTenant` on a node of the old cell to drop what the tenant left there.
 - `Delete(ctx, id.TenantID)`: wraps `tether.ErrConflict` while the tenant has devices (the store does not cascade); evicts the resolve cache.
 - `ResolveTenant(ctx, appID, externalID)`: cached 30 s per process, copy returned, misses not cached, disabled tenants returned as is (the caller checks `Enabled`). With several broker nodes on one store, a change made through one node reaches the others within 30 s, or at once when every node calls `Evict(id.TenantID)` for it (a cell wires `events.EvictTenantsOnUpdate` to the control bus). Satisfies `auth.TenantResolver`.
 
@@ -27,3 +28,11 @@ Tenant and device management.
 - `Get(ctx, tenantID, deviceID)`, `List(ctx, device.ListFilter)`: tenant scoped; another tenant's device wraps `tether.ErrNotFound`, as does every other method.
 - The service does not know the auth layer. After `Revoke`, `Delete`, or `Rotate` with a short grace, call `(*auth.Keysmith).Evict(device.KeyID)` or the 60 s validation cache keeps the old key working.
 - `Provision` on a disabled tenant is allowed; the broker refuses its devices at connect.
+
+## Cells
+
+`NewCells(s store.Store) *Cells` manages the cell registry:
+- `Create(ctx, CreateCellInput{Name, ServerReference, Address string})`: `cell.Validate` failures wrap `ErrInvalidInput`, a registered name `ErrConflict`.
+- `Get(ctx, name)`, `List(ctx)` (by name).
+- `Update(ctx, name, UpdateCellInput{ServerReference, Address *string})`: nil fields stay.
+- `Delete(ctx, name)`: `ErrConflict` while any tenant is placed in the cell (move them first); a malformed name is `ErrInvalidInput`.
