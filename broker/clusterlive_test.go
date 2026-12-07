@@ -122,6 +122,7 @@ func startLiveCellTweaked(t *testing.T, nodes, proxied int, tweak func(c *liveCe
 		ccfg.Lease = liveLease
 		ccfg.LoadInterval = liveLease / 3 // Validate: at most Lease/3.
 		ccfg.SplitSessions = splitSessionsUnderTest(i)
+		ccfg.CursorCheckpoints = checkpointsUnderTest(i)
 
 		cfg := cfg
 		if tweak != nil {

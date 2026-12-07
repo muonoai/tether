@@ -956,6 +956,14 @@ func (n *clusterNode) settle(ctx context.Context, tenantID, clientID string, rec
 		err = n.Sessions.Delete(ctx, tenantID, clientID, rev)
 	} else {
 		next := *rec
+
+		// The record goes offline with the cursor its owner's checkpoint
+		// gives it, read before this write: that owner is gone or done
+		// with it, and its checkpoint may not outlive the record.
+		if rec.Follows() {
+			next = *n.resolve(tenantID, rec, n.checkpointFor(ctx, *rec.Follow))
+		}
+
 		next.Owner = ""
 		next.Will = nil
 		next.DisconnectedAt = discAt

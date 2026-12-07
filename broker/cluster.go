@@ -90,6 +90,15 @@ type Cluster struct {
 	// needs the load bucket Provision makes. Nil: those calls answer for
 	// this node alone.
 	Load *cluster.Load
+
+	// Checkpoints is the cell's cursor checkpoints (clustercheckpoint.go).
+	// Every node resolves the checkpoint a record names when it takes the
+	// session over; with Config.CursorCheckpoints the node writes its own,
+	// and its sessions that keep up with their tenant's log follow it
+	// instead of writing their cursor every second. It needs the cursors
+	// bucket Provision makes. Leave it nil and the broker makes one on Conn,
+	// gated on Members when that is set.
+	Checkpoints *cluster.Checkpoints
 }
 
 // injectorID is the client ID of the injector, the inline client that
@@ -249,6 +258,9 @@ type clusterNode struct {
 	// claimNode is the claim-check (claim.go).
 	claimNode
 
+	// checkpointNode is the cursor checkpoints (clustercheckpoint.go).
+	checkpointNode
+
 	// Test seams, set before Start: afterAcquire runs in a CONNECT right
 	// after its key is acquired, before the session is registered;
 	// loadHook runs first in loadSession and fails it with its error.
@@ -353,6 +365,17 @@ func newClusterNode(c *Cluster, log *slog.Logger, deliver func(tenantID, name st
 		// read it.
 		n.Sessions.GateSplit(c.Members)
 	}
+
+	if n.Checkpoints == nil {
+		n.Checkpoints = cluster.NewCheckpoints(c.Conn, c.Config)
+
+		if c.Members != nil {
+			// Follow only while every live node can resolve a checkpoint.
+			n.Checkpoints.Gate(c.Members)
+		}
+	}
+
+	n.followRefresh, n.followLag = defaultFollowRefresh, defaultFollowLag
 
 	if n.Retained == nil {
 		n.Retained = cluster.NewRetained(c.Conn, c.Config)

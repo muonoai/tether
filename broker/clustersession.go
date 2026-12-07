@@ -134,6 +134,18 @@ type session struct {
 	gen, savedGen uint64
 	savedCursor   uint64
 
+	// Cursor checkpoints (clustercheckpoint.go). follow is the checkpoint
+	// the next record names, nil for none; savedFollow what the last record
+	// written named, and savedAt when it was written. inFollow is whether s
+	// is among the node's followers. prevLive is the live position the last
+	// flush round saw (followSeen once it has seen one), and caughtAt when
+	// s's cursor last reached it.
+	follow, savedFollow *cluster.FollowRecord
+	inFollow            bool
+	followSeen          bool
+	prevLive            uint64
+	caughtAt, savedAt   time.Time
+
 	// restored counts the QoS 2 deliveries loadSession put in the offline
 	// client, which mochi resends after the CONNACK (mayResend).
 	restored int
@@ -406,6 +418,11 @@ func (b *Broker) establish(ctx context.Context, cl *mqtt.Client, st *clientState
 			r.QoS2In = p.QoS2In
 			r.QoS2Out = p.QoS2Out
 			r.QoS2Done = p.QoS2Done
+			// The state goes over as it was, so a takeover in the split
+			// layout resumes it. Its checkpoint stops counting with the new
+			// epoch; this node resolves it below, in memory, and its first
+			// write stores the cursor.
+			r.Follow = p.Follow
 		}
 
 		return r
@@ -420,12 +437,20 @@ func (b *Broker) establish(ctx context.Context, cl *mqtt.Client, st *clientState
 	// taken (and its previous connection displaced) for nothing.
 	var fetched map[uint64]cluster.LogMessage
 
+	// The checkpoint a record that follows one names, read before the key is
+	// taken: one written after that may no longer count the session.
+	var ckpt *cluster.Checkpoint
+
 	if resume && !handover {
 		pre, _, gerr := n.Sessions.Get(ctx, st.tenantID, st.rawID)
 		if gerr == nil && pre.ExpirySeconds > 0 && !sessionExpired(pre, time.Now()) {
 			own, pinned := resendSeqs(pre)
 			if fetched, err = b.fetchLogs(st.tenantID, own, pinned); err != nil {
 				return nil, err
+			}
+
+			if pre.Follows() {
+				ckpt = n.checkpointFor(ctx, *pre.Follow)
 			}
 		}
 	}
@@ -439,6 +464,9 @@ func (b *Broker) establish(ctx context.Context, cl *mqtt.Client, st *clientState
 
 		return nil, fmt.Errorf("tether/broker: acquire session: %w", err)
 	}
+
+	// What the previous owner's checkpoint says the session dealt with.
+	prev = n.resolve(st.tenantID, prev, ckpt)
 
 	if expired {
 		// The session had ended, so this CONNECT, which won the key from
@@ -457,6 +485,13 @@ func (b *Broker) establish(ctx context.Context, cl *mqtt.Client, st *clientState
 	if handover {
 		old.rev = rev
 		old.epoch.Store(rec.Epoch)
+
+		// The record names no checkpoint at the new epoch: the session
+		// follows again, with this epoch, from a later round.
+		old.mu.Lock()
+		old.follow, old.savedFollow = nil, nil
+		old.mu.Unlock()
+
 		old.wmu.Unlock()
 
 		b.handOver(old, cl, st, persistent, rec)
@@ -1377,6 +1412,12 @@ func (b *Broker) finish(s *session, cl *mqtt.Client, expire bool) {
 	delete(s.tt.waiting, s)
 	s.tt.mu.Unlock()
 
+	// Its last record names no checkpoint; until a write or a read shows
+	// that, it stays among the followers, its cursor frozen.
+	s.mu.Lock()
+	s.follow = nil
+	s.mu.Unlock()
+
 	// A repin may have started a replay after the stop above; out of the
 	// tenant's sessions it ends at once.
 	b.retire(s)
@@ -1586,6 +1627,12 @@ func (n *clusterNode) snapshot(s *session, cl *mqtt.Client, final bool) (rec *cl
 	rec.Epoch = s.epoch.Load()
 	rec.Subscriptions = subs
 
+	rec.Follow = nil
+	if s.follow != nil && !final {
+		f := *s.follow
+		rec.Follow = &f
+	}
+
 	done := s.baseLocked(lp)
 
 	if s.tracked.Load() {
@@ -1792,6 +1839,7 @@ func (n *clusterNode) persist(ctx context.Context, s *session, ttl time.Duration
 	s.mu.Lock()
 	s.savedGen = gen
 	s.savedCursor = rec.Cursor
+	n.followerWrittenLocked(s, rec, time.Now())
 	// The layout the write stored (cluster's split gate can change it from
 	// one write to the next), so the next UpdateState knows whether the
 	// key is split.
@@ -1964,6 +2012,7 @@ func (b *Broker) startSessions() error {
 	timer := time.AfterFunc(connectTimeout, cancel)
 
 	n.quit = make(chan struct{})
+	n.inc = time.Now().UnixNano()
 
 	stop, err := n.Sessions.WatchOwned(ctx, n.Config.NodeID, n.onOwnedLost)
 	if !timer.Stop() && err == nil {
@@ -2065,8 +2114,14 @@ func (b *Broker) flush() {
 
 	var wg sync.WaitGroup
 
+	b.checkpointRound(&wg)
+
+	on := n.Checkpoints.Enabled()
+
 	for _, s := range dirty {
-		if !n.needsWrite(s) {
+		n.followStep(s, on, now)
+
+		if !n.needsWrite(s, now) {
 			continue
 		}
 
@@ -2090,14 +2145,24 @@ func (b *Broker) flush() {
 	}
 }
 
-// needsWrite reports whether s's record changed since it was last written.
-func (n *clusterNode) needsWrite(s *session) bool {
+// needsWrite reports whether s's record changed since it was last written:
+// its generation, or its cursor, except for a session whose last record
+// names a checkpoint, which is written for its cursor only every
+// followRefresh.
+func (n *clusterNode) needsWrite(s *session, now time.Time) bool {
 	lp := s.tt.livePos.Load()
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	return s.gen != s.savedGen || s.cursorLocked(lp) != s.savedCursor
+	switch {
+	case s.gen != s.savedGen:
+		return true
+	case s.savedFollow != nil:
+		return n.refreshDueLocked(s, now)
+	default:
+		return s.cursorLocked(lp) != s.savedCursor
+	}
 }
 
 // mayResend runs at the CONNACK of a session resumed from the cell with QoS 2
