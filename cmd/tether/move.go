@@ -45,9 +45,9 @@ one. Sessions and queued messages do not move. The admin token is read from
 // retainedFile is what a move keeps on disk between the release and the
 // import, so a failed import loses no retained message.
 type retainedFile struct {
-	Tenant   string                   `json:"tenant"`
-	FromCell string                   `json:"from_cell"`
-	ToCell   string                   `json:"to_cell"`
+	Tenant   string                    `json:"tenant"`
+	FromCell string                    `json:"from_cell"`
+	ToCell   string                    `json:"to_cell"`
 	Messages []broker.ReleasedRetained `json:"messages"`
 }
 

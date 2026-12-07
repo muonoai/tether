@@ -110,6 +110,7 @@ func TestDashboardDiscoveryPublishesTetherContract(t *testing.T) {
 		"devices.provision", "devices.rotate", "devices.revoke",
 		"devices.delete", "devices.roles.set", "roles.create", "roles.delete", "roles.topics.set",
 		"clients.kick", "sessions.delete", "retained.delete",
+		"cells.list", "cells.tenants", "cells.create", "cells.update", "cells.delete", "tenants.place",
 	}, intents)
 }
 

@@ -73,8 +73,9 @@ func newHarness(t *testing.T, running bool) *harness {
 	return newHarnessWith(t, running, Deps{Operators: true})
 }
 
-// newHarnessWith is newHarness with Deps of its own (Services is filled in).
-func newHarnessWith(t *testing.T, running bool, deps Deps) *harness {
+// newHarnessWith is newHarness with Deps of its own (Services is filled in),
+// and options that change the broker's Deps before it is built.
+func newHarnessWith(t *testing.T, running bool, deps Deps, brokerOpts ...func(*broker.Deps)) *harness {
 	t.Helper()
 
 	st := memory.New()
@@ -95,7 +96,12 @@ func newHarnessWith(t *testing.T, running bool, deps Deps) *harness {
 	cfg := broker.DefaultConfig()
 	cfg.TCPAddress = "127.0.0.1:0"
 
-	b, err := broker.New(cfg, broker.Deps{Auth: authn, Perms: loader, Limits: limiter})
+	bdeps := broker.Deps{Auth: authn, Perms: loader, Limits: limiter}
+	for _, o := range brokerOpts {
+		o(&bdeps)
+	}
+
+	b, err := broker.New(cfg, bdeps)
 	require.NoError(t, err)
 
 	if running {
@@ -116,6 +122,7 @@ func newHarnessWith(t *testing.T, running bool, deps Deps) *harness {
 		Auth:    authn,
 		Perms:   loader,
 		Limits:  limiter,
+		Cells:   service.NewCells(st),
 	}
 
 	deps.Services = func() *api.Services { return svc }
@@ -423,10 +430,12 @@ func TestTenantScopedIntentsRefuseWithoutTenantID(t *testing.T) {
 	require.NoError(t, err)
 
 	// overview.stats and rates.get without a tenantId are an operator's
-	// totals (sums, never rows), and nodes.list names no tenant at all.
+	// totals (sums, never rows), and nodes.list and the cell intents name
+	// no tenant at all.
 	open := map[string]bool{
 		"session.info": true, "overview.stats": true, "rates.get": true, "nodes.list": true,
 		"tenants.list": true, "tenants.create": true,
+		"cells.list": true, "cells.tenants": true, "cells.create": true, "cells.update": true, "cells.delete": true,
 	}
 	denied := 0
 
@@ -444,7 +453,7 @@ func TestTenantScopedIntentsRefuseWithoutTenantID(t *testing.T) {
 		requireCode(t, dashcontract.CodePermissionDenied, derr)
 	}
 
-	assert.Equal(t, 23, denied)
+	assert.Equal(t, 24, denied)
 
 	// An empty string is no tenant either.
 	_, err = h.query("devices.list", map[string]any{"tenantId": ""})

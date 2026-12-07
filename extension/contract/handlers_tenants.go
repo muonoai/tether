@@ -85,6 +85,8 @@ func tenantsCreateHandler(sp ServicesProvider) handlerFunc[CreateTenantInput, Te
 			ExternalID: in.ExternalID,
 			Name:       in.Name,
 			Limits:     limits,
+			Cell:       in.Cell,
+			Hostname:   in.Hostname,
 		})
 		if err != nil {
 			return Tenant{}, fail(s, "create tenant", err)
@@ -106,7 +108,7 @@ func tenantsUpdateHandler(sp ServicesProvider) handlerFunc[UpdateTenantInput, Te
 			return Tenant{}, err
 		}
 
-		patch := service.UpdateTenantInput{Name: in.Name, Enabled: in.Enabled}
+		patch := service.UpdateTenantInput{Name: in.Name, Enabled: in.Enabled, Hostname: in.Hostname}
 
 		if in.Limits != nil {
 			var limits tenant.Limits

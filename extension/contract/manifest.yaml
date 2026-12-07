@@ -45,6 +45,8 @@ intents:
   - { name: quotas.get,        kind: query, version: 1, capability: read }
   - { name: rates.get,         kind: query, version: 1, capability: read }
   - { name: nodes.list,        kind: query, version: 1, capability: read }
+  - { name: cells.list,        kind: query, version: 1, capability: read }
+  - { name: cells.tenants,     kind: query, version: 1, capability: read }
 
   # Tenants. A change to a tenant's limits or enabled flag reaches its live
   # connections, so the client list and the counters move with it.
@@ -88,3 +90,17 @@ intents:
       invalidates: [clients.list, subscriptions.list, overview.stats, quotas.get] }
   - { name: retained.delete, kind: command, version: 1, capability: write,
       invalidates: [retained.list, retained.get, overview.stats] }
+
+  # Cells and where each tenant lives, for operators only. tenants.place is
+  # the first step of a move: the tenant's clients in its old cell are
+  # disconnected (0x9D server moved), and the old cell keeps its sessions
+  # and retained messages until it is released there, which the dashboard
+  # does not do (POST /v1/tenants/{id}/release, or tether move-tenant).
+  - { name: cells.create, kind: command, version: 1, capability: write,
+      invalidates: [cells.list] }
+  - { name: cells.update, kind: command, version: 1, capability: write,
+      invalidates: [cells.list] }
+  - { name: cells.delete, kind: command, version: 1, capability: write,
+      invalidates: [cells.list, cells.tenants] }
+  - { name: tenants.place, kind: command, version: 1, capability: write,
+      invalidates: [tenants.list, tenants.get, cells.tenants, clients.list, subscriptions.list, overview.stats, quotas.get] }
