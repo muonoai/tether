@@ -63,6 +63,10 @@ type Deps struct {
 	Operators bool
 }
 
+// manageTenants is what a tenant user is refused on tenants.create, update
+// and delete.
+const manageTenants = "managing tenants"
+
 // handlerFunc is the shape of a typed intent handler.
 type handlerFunc[I, O any] = func(ctx context.Context, in I, p dashcontract.Principal) (O, error)
 
@@ -108,12 +112,17 @@ func Register(disp *dispatcher.Dispatcher, reg dashcontract.Registry, wreg dashc
 		dispatcher.RegisterQuery(disp, ContributorName, "roles.topics.get", 1, scoped(g, rolesTopicsGetHandler(sp)), opts...),
 		dispatcher.RegisterQuery(disp, ContributorName, "clients.list", 1, scoped(g, clientsListHandler(sp)), opts...),
 		dispatcher.RegisterQuery(disp, ContributorName, "retained.list", 1, scoped(g, retainedListHandler(sp)), opts...),
+		dispatcher.RegisterQuery(disp, ContributorName, "retained.get", 1, scoped(g, retainedGetHandler(sp)), opts...),
+		dispatcher.RegisterQuery(disp, ContributorName, "subscriptions.list", 1, scoped(g, subscriptionsListHandler(sp)), opts...),
+		dispatcher.RegisterQuery(disp, ContributorName, "quotas.get", 1, scoped(g, quotasGetHandler(sp)), opts...),
+		dispatcher.RegisterQuery(disp, ContributorName, "rates.get", 1, ratesGetHandler(g), opts...),
+		dispatcher.RegisterQuery(disp, ContributorName, "nodes.list", 1, operatorOnly(g, "the node list", nodesListHandler(sp)), opts...),
 
 		// Commands. Tenants are the operators' to create, change and delete.
 		// Every command is audited once it ran (audit.go).
-		dispatcher.RegisterCommand(disp, ContributorName, "tenants.create", 1, operatorOnly(g, audited(sp, tenantCreated, tenantsCreateHandler(sp))), opts...),
-		dispatcher.RegisterCommand(disp, ContributorName, "tenants.update", 1, operatorOnly(g, scoped(g, audited(sp, tenantUpdated, tenantsUpdateHandler(sp)))), opts...),
-		dispatcher.RegisterCommand(disp, ContributorName, "tenants.delete", 1, operatorOnly(g, scoped(g, auditedTenantDelete(sp, tenantsDeleteHandler(sp)))), opts...),
+		dispatcher.RegisterCommand(disp, ContributorName, "tenants.create", 1, operatorOnly(g, manageTenants, audited(sp, tenantCreated, tenantsCreateHandler(sp))), opts...),
+		dispatcher.RegisterCommand(disp, ContributorName, "tenants.update", 1, operatorOnly(g, manageTenants, scoped(g, audited(sp, tenantUpdated, tenantsUpdateHandler(sp)))), opts...),
+		dispatcher.RegisterCommand(disp, ContributorName, "tenants.delete", 1, operatorOnly(g, manageTenants, scoped(g, auditedTenantDelete(sp, tenantsDeleteHandler(sp)))), opts...),
 		dispatcher.RegisterCommand(disp, ContributorName, "devices.provision", 1, scoped(g, audited(sp, deviceProvisioned, devicesProvisionHandler(sp))), secret...),
 		dispatcher.RegisterCommand(disp, ContributorName, "devices.rotate", 1, scoped(g, audited(sp, deviceRotated, devicesRotateHandler(sp))), secret...),
 		dispatcher.RegisterCommand(disp, ContributorName, "devices.revoke", 1, scoped(g, audited(sp, deviceRevoked, devicesRevokeHandler(sp))), opts...),

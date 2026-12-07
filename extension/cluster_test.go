@@ -121,8 +121,9 @@ type cellApp struct {
 }
 
 // newCellApp registers keysmith, warden and Tether on a quiet app over the
-// shared stores, as one node of the cell ccfg names.
-func newCellApp(t *testing.T, s cellStores, ccfg cluster.Config) cellApp {
+// shared stores, as one node of the cell ccfg names, with more Tether
+// options when given.
+func newCellApp(t *testing.T, s cellStores, ccfg cluster.Config, more ...extension.Option) cellApp {
 	t.Helper()
 
 	app := forge.New(
@@ -131,8 +132,12 @@ func newCellApp(t *testing.T, s cellStores, ccfg cluster.Config) cellApp {
 		forge.WithEnableConfigAutoDiscovery(false),
 	)
 
-	ext := extension.New(extension.WithInsecureAdminRoutes(), extension.WithBrokerConfig(loopback()),
+	opts := make([]extension.Option, 0, 4+len(more))
+	opts = append(opts,
+		extension.WithInsecureAdminRoutes(), extension.WithBrokerConfig(loopback()),
 		extension.WithStore(s.tether), extension.WithCluster(ccfg))
+
+	ext := extension.New(append(opts, more...)...)
 
 	for _, x := range []forge.Extension{
 		ext.Keysmith(keysmithext.WithDisableRoutes(), keysmithext.WithEngineOptions(keysmith.WithStore(s.keysmith))),

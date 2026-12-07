@@ -145,13 +145,15 @@ func (g *gate) tenantFor(ctx context.Context, s *api.Services, p dashcontract.Pr
 }
 
 // operatorOnly refuses a tenant user before h runs: creating, changing and
-// deleting tenants is for operators.
-func operatorOnly[I, O any](g *gate, h handlerFunc[I, O]) handlerFunc[I, O] {
+// deleting tenants is for operators, and so is the list of the cell's nodes,
+// whose totals span every tenant. what names the refused thing in the
+// message.
+func operatorOnly[I, O any](g *gate, what string, h handlerFunc[I, O]) handlerFunc[I, O] {
 	return func(ctx context.Context, in I, p dashcontract.Principal) (O, error) {
 		if !g.operator {
 			var zero O
 
-			return zero, denied("managing tenants is for operators")
+			return zero, denied(what + " is for operators")
 		}
 
 		return h(ctx, in, p)
@@ -226,17 +228,18 @@ func sessionInfoHandler(g *gate) handlerFunc[struct{}, SessionInfo] {
 
 // tenantRef methods let scoped reach the tenantId of each input.
 
-func (in *TenantRef) tenantRef() *string           { return &in.TenantID }
-func (in *UpdateTenantInput) tenantRef() *string   { return &in.TenantID }
-func (in *DeviceListInput) tenantRef() *string     { return &in.TenantID }
-func (in *DeviceRef) tenantRef() *string           { return &in.TenantID }
-func (in *ProvisionInput) tenantRef() *string      { return &in.TenantID }
-func (in *RotateInput) tenantRef() *string         { return &in.TenantID }
-func (in *RevokeInput) tenantRef() *string         { return &in.TenantID }
-func (in *SetDeviceRolesInput) tenantRef() *string { return &in.TenantID }
-func (in *RoleRef) tenantRef() *string             { return &in.TenantID }
-func (in *CreateRoleInput) tenantRef() *string     { return &in.TenantID }
-func (in *SetTopicsInput) tenantRef() *string      { return &in.TenantID }
-func (in *ClientRef) tenantRef() *string           { return &in.TenantID }
-func (in *RetainedListInput) tenantRef() *string   { return &in.TenantID }
-func (in *RetainedRef) tenantRef() *string         { return &in.TenantID }
+func (in *TenantRef) tenantRef() *string             { return &in.TenantID }
+func (in *UpdateTenantInput) tenantRef() *string     { return &in.TenantID }
+func (in *DeviceListInput) tenantRef() *string       { return &in.TenantID }
+func (in *DeviceRef) tenantRef() *string             { return &in.TenantID }
+func (in *ProvisionInput) tenantRef() *string        { return &in.TenantID }
+func (in *RotateInput) tenantRef() *string           { return &in.TenantID }
+func (in *RevokeInput) tenantRef() *string           { return &in.TenantID }
+func (in *SetDeviceRolesInput) tenantRef() *string   { return &in.TenantID }
+func (in *RoleRef) tenantRef() *string               { return &in.TenantID }
+func (in *CreateRoleInput) tenantRef() *string       { return &in.TenantID }
+func (in *SetTopicsInput) tenantRef() *string        { return &in.TenantID }
+func (in *ClientRef) tenantRef() *string             { return &in.TenantID }
+func (in *RetainedListInput) tenantRef() *string     { return &in.TenantID }
+func (in *RetainedRef) tenantRef() *string           { return &in.TenantID }
+func (in *SubscriptionListInput) tenantRef() *string { return &in.TenantID }
