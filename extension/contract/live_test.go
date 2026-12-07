@@ -197,6 +197,8 @@ func TestNodesList(t *testing.T) {
 	assert.Equal(t, float64(1), n["connections"])
 	assert.NotEmpty(t, n["startedAt"])
 	assert.NotEmpty(t, n["at"])
+	assert.Equal(t, []any{}, n["pinnedTenants"], "never null")
+	assert.Equal(t, "", n["advertise"])
 
 	for _, k := range []string{"messagesIn", "messagesOut", "bytesIn", "bytesOut", "connectionSeconds"} {
 		assert.Contains(t, n, k)

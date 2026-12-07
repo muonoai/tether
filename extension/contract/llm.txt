@@ -55,7 +55,7 @@ After admission, every caller is either an operator or a tenant user (`caller.go
     Quota       {tenantId, nodeId, limits: Limits, burst, sessionExpirySeconds, connections, sessions,
                  messagesInPerSec, share}
     Node        {nodeId, self, startedAt, at, connections, messagesIn, messagesOut, bytesIn, bytesOut,
-                 connectionSeconds, rates: RateFigures}
+                 connectionSeconds, rates: RateFigures, pinnedTenants: string[], advertise}
 
 `Device` never has a password. `Credentials` is the only shape that does.
 
@@ -81,7 +81,7 @@ None of the reads asks a database, warden, keysmith or ledger anything the messa
 | `subscriptions.list` | `{tenantId, clientId?}` | `{items: Subscription[]}`: one row per filter of every session `clients.list` lists, sorted by filter then client ID; `clientId` keeps one session's. A shared filter keeps `$share/<group>/`. `identifier` only when set. In a cell, other nodes' sessions come from the session store, as in `clients.list`; a clean session served by another node never writes its subscriptions there, so its rows are missing. |
 | `quotas.get` | `{tenantId}` | `Quota`: the `limits` the broker enforces (the stored ones with the tenant's vault overrides on top, `Tenants.Effective`) and what it applies with them: `burst` (`limits.Burst`: 0 with no rate), `sessionExpirySeconds` (`Broker.SessionExpiryCap`). Usage counted as each limit is enforced: `connections` this node's plus `Broker.RemoteConnections` (the cell's, from the load reports), `sessions` this node's (`maxSessions` is per node), `messagesInPerSec` the cell's (`Broker.TenantRates`), `share` this node's part of the rate budget (`Limiter.Share`, 1 outside a cell). `nodeId` names the answering node ("single" outside a cell). Quotas are set with `tenants.update`, and overridden per tenant in vault (`PUT /v1/tenants/{id}/limits/override`). |
 | `rates.get` | `{tenantId?}` | `Rates`. With a tenant: `scope "tenant"`, `Broker.TenantRates` (every node's last two load reports). An operator without one: `scope "cell"`, the sum of every node's rates in `Broker.Nodes`. `at` is when the node read them. They move once per load interval (2 s by default), so polling faster shows the same numbers. Zero until a node has two samples. |
-| `nodes.list` | `{}` | `{clustered, items: Node[]}`, operators only. `Broker.Nodes`: this node live, every other from its latest load report, sorted by `nodeId`; a node whose report went stale is gone. Counters are each node's since its own `startedAt`. Outside a cell one row, `nodeId "single"`, `clustered false`. |
+| `nodes.list` | `{}` | `{clustered, items: Node[]}`, operators only. `Broker.Nodes`: this node live, every other from its latest load report, sorted by `nodeId`; a node whose report went stale is gone. Counters are each node's since its own `startedAt`. `pinnedTenants` (never null) is the tenants the node is reserved for and `advertise` the address it sends redirected clients to ("" when unset), the node's `cluster.pinned_tenants` and `cluster.advertise`: this node's from its config, another's from its members heartbeat, empty until that is seen. Outside a cell one row, `nodeId "single"`, `clustered false`, no pins. |
 
 ## Commands
 
