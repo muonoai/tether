@@ -50,6 +50,8 @@ The suite sends no username and no password, so the harness authenticates any cl
 
 Each run needs a fresh broker. The suite leaves retained messages and sessions behind, and a test that fails before its own cleanup leaves them for the next one: when `test_retained_message` failed, it broke `test_subscribe_identifiers` too. `run.sh` starts a new broker for every run.
 
-`test_subscribe_failure` can't pass with this harness. It wants a topic (`test/nosubscribe`) that the broker refuses, and Tether's grants only allow, so a `#` grant can't carve out an exception.
+`test_subscribe_failure` can't pass with this harness. It wants a topic (`test/nosubscribe`) that the broker refuses, and Tether's grants only allow, so a `#` grant can't carve out an exception. Narrower grants don't help either: the same client subscribes to `+/+` in other tests, and any grant that covers `+/+` covers `test/nosubscribe`.
+
+`test_server_topic_alias` can't pass by design: Tether never assigns a topic alias.
 
 Lint the harness with `golangci-lint run ./interop/...` from the repo root.
