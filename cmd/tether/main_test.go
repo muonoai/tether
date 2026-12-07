@@ -57,10 +57,24 @@ type started struct {
 func start(t *testing.T, cfg config, token string, insecure bool) *started {
 	t.Helper()
 
-	app, closeDB, err := newApp(cfg, token, insecure,
+	return startOpts(t, cfg, token, insecure)
+}
+
+// startWith starts the app behind testToken with appOpts after the test
+// defaults, so they can turn Forge's config loading back on.
+func startWith(t *testing.T, cfg config, appOpts ...forge.AppOption) *started {
+	t.Helper()
+
+	return startOpts(t, cfg, testToken, false, appOpts...)
+}
+
+func startOpts(t *testing.T, cfg config, token string, insecure bool, appOpts ...forge.AppOption) *started {
+	t.Helper()
+
+	app, closeDB, err := newApp(cfg, token, insecure, append([]forge.AppOption{
 		forge.WithAppLogger(forge.NewNoopLogger()),
 		forge.WithEnableConfigAutoDiscovery(false),
-	)
+	}, appOpts...)...)
 	require.NoError(t, err)
 
 	t.Cleanup(closeDB)
