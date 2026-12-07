@@ -366,6 +366,14 @@ Moving a tenant is three calls:
 2. `POST /v1/tenants/{id}/release` on a node of the old cell. It deletes the tenant's sessions, retained messages and queued QoS 1 and 2 messages there, and answers with the retained messages.
 3. `POST /v1/tenants/{id}/retained/import` on a node of the new cell, with `{"messages": ...}` set to what the release returned. A topic that already has a retained message in the new cell keeps it.
 
+The binary runs all three for you:
+
+```sh
+TETHER_ADMIN_TOKEN=... tether move-tenant --from http://east-1:8080 --to http://west-1:8080 ttnt_01h455vb4pex5vsknk084sn02q
+```
+
+`--from` is any node of the cell the tenant is in and `--to` any node of the cell it's going to. It asks both nodes which cell they're in and checks the tenant before it changes anything, and `--dry-run` stops there. The retained messages wait in `./tether-move-<tenant>.json` between the release and the import, and the file goes away once they're in. If the import fails, the file stays, and `tether move-tenant --import-only --to http://west-1:8080 <tenant>` finishes the job. If anything else fails, run the same command again and it carries on from where it stopped.
+
 Sessions don't move. The tenant's clients start fresh sessions in the new cell and subscribe again, and whatever was queued for an offline session in the old cell is gone once you release it. Until you do, the old cell keeps all of it, so a move you take back before step 2 loses nothing.
 
 ## Billing and audit

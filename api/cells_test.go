@@ -196,3 +196,16 @@ func TestImportRetainedRoute(t *testing.T) {
 
 	expect(t, e.do(http.MethodPost, "/tether/v1/tenants/"+tid+"/release", nil), http.StatusConflict)
 }
+
+// GET /v1/placement names the cell of the node that answers, so a tool can
+// check where it is before it releases anything; without placement it says
+// so.
+func TestPlacementRoute(t *testing.T) {
+	e := placementEnv(t, "west")
+
+	got := expect(t, e.do(http.MethodGet, "/tether/v1/placement", nil), http.StatusOK).json()
+	assert.Equal(t, map[string]any{"enabled": true, "cell": "west", "default_cell": "east"}, got)
+
+	got = expect(t, newEnv(t).do(http.MethodGet, "/tether/v1/placement", nil), http.StatusOK).json()
+	assert.Equal(t, map[string]any{"enabled": false}, got)
+}

@@ -5,12 +5,15 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
 	"path/filepath"
+	"syscall"
 
 	"gopkg.in/yaml.v3"
 
@@ -267,9 +270,17 @@ func natsDir(cfg config) string {
 
 // run is the whole program, with its inputs passed in so a test can drive it:
 // the arguments after the program name, the environment, and where output goes:
-// stdout for --version, stderr for usage and flag errors. It returns when the
+// stdout for --version, stderr for usage and flag errors. A first argument of
+// move-tenant runs that subcommand (move.go) instead of the server. It returns when the
 // app has shut down on SIGINT or SIGTERM, or when it fails.
 func run(args []string, getenv func(string) string, stdout, stderr io.Writer) error {
+	if len(args) > 0 && args[0] == moveCommand {
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+
+		return moveTenant(ctx, args[1:], getenv, stdout, stderr)
+	}
+
 	fs := flag.NewFlagSet("tether", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 
