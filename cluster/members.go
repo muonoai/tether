@@ -35,11 +35,32 @@ const (
 	maxRenewsInFlight = 2
 )
 
-// heartbeat is the value of a node's key in the members bucket.
+// capSplitSessions is the capability of a node that reads the split session
+// layout (sessions_layout.go), whatever its own Config.SplitSessions says.
+const capSplitSessions = "split_sessions"
+
+// nodeCaps is what this release puts in its heartbeat's caps.
+var nodeCaps = []string{capSplitSessions}
+
+// heartbeat is the value of a node's key in the members bucket. Caps lists
+// what the node's release can read that an older one cannot; a release from
+// before the field sends none.
 type heartbeat struct {
 	NodeID    string    `json:"node_id"`
 	StartedAt time.Time `json:"started_at"`
 	Seq       uint64    `json:"seq"`
+	Caps      []string  `json:"caps,omitempty"`
+}
+
+// has reports whether the heartbeat lists capability.
+func (hb heartbeat) has(capability string) bool {
+	for _, c := range hb.Caps {
+		if c == capability {
+			return true
+		}
+	}
+
+	return false
 }
 
 // peerState is what a node knows about one other node. lastSeen is a local
@@ -49,6 +70,8 @@ type peerState struct {
 	startedAt time.Time
 	rev       uint64
 	dead      bool
+	// split is whether its last heartbeat listed capSplitSessions.
+	split bool
 }
 
 const (
@@ -378,6 +401,30 @@ func (m *Members) IsLeaderFor(deadNode string) bool {
 	return len(live) > 0 && live[0] == m.cfg.NodeID
 }
 
+// allRead reports whether every node of the cell can read the split session
+// layout, as far as this node can tell: it is running and not fenced, and
+// every peer it has not declared dead listed capSplitSessions in its last
+// heartbeat. A peer whose key is in the bucket counts from the first pass of
+// the watch, so for a Lease and 2 s after Start a node that left with an older
+// release still counts. Sessions asks it before each write in the split
+// layout (Sessions.GateSplit).
+func (m *Members) allRead() bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	if m.state != stateRunning || m.fenced {
+		return false
+	}
+
+	for _, p := range m.peers {
+		if !p.dead && !p.split {
+			return false
+		}
+	}
+
+	return true
+}
+
 // liveLocked is the sorted live set without exclude.
 func (m *Members) liveLocked(exclude string) []string {
 	if m.fenced {
@@ -420,7 +467,7 @@ func (m *Members) putTimeout() time.Duration {
 func (m *Members) renew(ctx context.Context) error {
 	m.mu.Lock()
 	m.seq++
-	hb := heartbeat{NodeID: m.cfg.NodeID, StartedAt: m.startedAt, Seq: m.seq}
+	hb := heartbeat{NodeID: m.cfg.NodeID, StartedAt: m.startedAt, Seq: m.seq, Caps: nodeCaps}
 	m.mu.Unlock()
 
 	data, err := json.Marshal(hb)
@@ -779,11 +826,17 @@ func (m *Members) observe(e jetstream.KeyValueEntry) {
 		return
 	}
 
+	split := hb.has(capSplitSessions)
+
 	p, ok := m.peers[id]
 	if !ok {
-		m.peers[id] = &peerState{lastSeen: now, startedAt: hb.StartedAt, rev: e.Revision()}
+		m.peers[id] = &peerState{lastSeen: now, startedAt: hb.StartedAt, rev: e.Revision(), split: split}
 
 		m.logger.Info("peer seen", "peer", id)
+
+		if !split {
+			m.warnOldLocked(id)
+		}
 
 		return
 	}
@@ -800,8 +853,22 @@ func (m *Members) observe(e jetstream.KeyValueEntry) {
 		m.logger.Info("peer restarted", "peer", id)
 	}
 
+	if !split && (p.split || p.dead || !hb.StartedAt.Equal(p.startedAt)) {
+		m.warnOldLocked(id)
+	}
+
 	p.dead = false
 	p.lastSeen = now
 	p.startedAt = hb.StartedAt
 	p.rev = e.Revision()
+	p.split = split
+}
+
+// warnOldLocked logs, on a node configured for the split session layout,
+// a peer that cannot read it. observe calls it when such a peer appears,
+// comes back or restarts, not for each heartbeat.
+func (m *Members) warnOldLocked(id string) {
+	if m.cfg.SplitSessions {
+		m.logger.Warn("peer cannot read the split session layout; sessions are written whole while it is live", "peer", id)
+	}
 }

@@ -582,7 +582,10 @@ const (
 // the key in between: the first time that is a simultaneous connect, which
 // this one, the later, takes over (the other gets 0x8E); a second time the
 // key keeps moving and the CONNECT is refused (0x88), as it is when the
-// window runs out. readEpoch is set by build on every attempt.
+// window runs out. readEpoch is set by build on every attempt. In the split
+// layout a flush or a QoS 2 step writes only the state key and leaves the
+// revision alone, but a state write in flight still makes JetStream refuse a
+// compare-and-set of the key (10164), and that is retried the same way.
 func (b *Broker) acquireKey(ctx context.Context, st *clientState, build func(*cluster.SessionRecord) *cluster.SessionRecord,
 	readEpoch *uint64,
 ) (rec, prev *cluster.SessionRecord, rev uint64, err error) {
@@ -1737,7 +1740,10 @@ func (n *clusterNode) persist(ctx context.Context, s *session, ttl time.Duration
 		if ttl > 0 {
 			rev, err = n.Sessions.Expire(ctx, s.tenantID, s.rawID, s.rev, rec, ttl)
 		} else {
-			rev, err = n.Sessions.Update(ctx, s.tenantID, s.rawID, s.rev, rec)
+			// Only the state moves between the acquire and the last
+			// write: in the split layout this leaves the session's key,
+			// and so every node's owned-sessions watch, alone.
+			rev, err = n.Sessions.UpdateState(ctx, s.tenantID, s.rawID, s.rev, rec)
 		}
 
 		if err == nil || !errors.Is(err, cluster.ErrLostCAS) {
@@ -1775,6 +1781,10 @@ func (n *clusterNode) persist(ctx context.Context, s *session, ttl time.Duration
 	s.mu.Lock()
 	s.savedGen = gen
 	s.savedCursor = rec.Cursor
+	// The layout the write stored (cluster's split gate can change it from
+	// one write to the next), so the next UpdateState knows whether the
+	// key is split.
+	s.base.StateRev = rec.StateRev
 	s.mu.Unlock()
 
 	return nil

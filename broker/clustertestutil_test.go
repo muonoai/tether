@@ -3,6 +3,7 @@ package broker
 import (
 	"context"
 	"fmt"
+	"os"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -134,6 +135,7 @@ func buildCell(t *testing.T, nats *clustertest.Cluster, nodes int, cfg Config, i
 		}
 		ccfg.Replicas = 3
 		ccfg.NoDiscovery = true
+		ccfg.SplitSessions = splitSessionsUnderTest(i)
 
 		ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 		conn, err := cluster.Connect(ctx, ccfg, testLogger())
@@ -187,6 +189,21 @@ func buildCell(t *testing.T, nats *clustertest.Cluster, nodes int, cfg Config, i
 // once every server routes a write to all of them: until then the first
 // session write, heartbeat or append through a server the interest has not
 // reached gets no responders, and a CONNECT is refused.
+// splitSessionsUnderTest is the session layout node i writes in a test cell:
+// TETHER_TEST_SPLIT_SESSIONS=1 runs every node in the split layout, =mixed
+// runs the even nodes (n1, n3) in it and the odd ones in the whole layout, and
+// unset runs the whole layout.
+func splitSessionsUnderTest(i int) bool {
+	switch os.Getenv("TETHER_TEST_SPLIT_SESSIONS") {
+	case "":
+		return false
+	case "mixed":
+		return i%2 == 0
+	default:
+		return true
+	}
+}
+
 func cellSubjects(cfg cluster.Config) []string {
 	return []string{
 		"d.x", "ctl.x",

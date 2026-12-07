@@ -109,6 +109,7 @@ func startLiveCellWith(t *testing.T, nodes, proxied int, before func(*Broker)) *
 		ccfg.Heartbeat = liveHeartbeat
 		ccfg.Lease = liveLease
 		ccfg.LoadInterval = liveLease / 3 // Validate: at most Lease/3.
+		ccfg.SplitSessions = splitSessionsUnderTest(i)
 
 		if i < proxied {
 			p, err := chaos.NewProxy(strings.TrimPrefix(ccfg.URLs[0], "nats://"))

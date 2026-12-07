@@ -103,6 +103,18 @@ type Config struct {
 	// on its own. Above 0 and at most Lease/3, so a report never outlives
 	// the lease. DefaultLoadInterval in DefaultConfig.
 	LoadInterval time.Duration `yaml:"load_interval" json:"load_interval"`
+	// SplitSessions makes this node write sessions in the split layout: a
+	// small ownership record on the session's key, and the state that
+	// changes while the session runs (cursor, subscriptions, QoS 2) on its
+	// own key next to it, so the owned-sessions watch only reads ownership
+	// changes. Every node reads both layouts whatever this says, so nodes
+	// can turn it on one at a time. Under a broker with Members the node
+	// still writes sessions whole while any live node runs a release that
+	// cannot read the split layout (Sessions.GateSplit), so an upgrade can
+	// turn it on before the last old node is gone. Sessions already written
+	// split stay split until they are written again, so do not go back to
+	// such a release once it is on.
+	SplitSessions bool `yaml:"split_sessions" json:"split_sessions"`
 }
 
 // EmbeddedConfig configures the nats-server that embedded mode runs.

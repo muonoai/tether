@@ -70,6 +70,13 @@ type SessionRecord struct {
 	// DisconnectedAt is when the session lost its connection, zero while
 	// connected.
 	DisconnectedAt time.Time `json:"disconnected_at,omitzero"`
+	// StateRev is 0 for a record that holds its own state (the whole
+	// layout). Above 0 the record is split: its state is on the session's
+	// state key when that state was fenced on a revision of the key at
+	// least StateRev, and is fresh, starting at Cursor and DoneThrough,
+	// otherwise (sessions_layout.go). Records Sessions returns carry their
+	// state either way; keep StateRev as it came when writing one back.
+	StateRev uint64 `json:"state_rev,omitempty"`
 }
 
 // SubRecord is one subscription of a session.
@@ -108,7 +115,11 @@ type OutRecord struct {
 }
 
 // Sessions stores MQTT sessions in the sessions bucket, one key per session,
-// and every write is a compare-and-set on the key's revision.
+// and every write is a compare-and-set on the key's revision. In the split
+// layout (Config.SplitSessions, sessions_layout.go) a session's state lives
+// on a second key next to it, whose writes are fenced on the session key's
+// revision instead; a revision Sessions takes or returns is always the
+// session key's.
 //
 // A write that loses returns an error wrapping ErrLostCAS. The caller decides
 // what that means: for a node it usually means another node took the session
@@ -135,6 +146,14 @@ type Sessions struct {
 	h      atomic.Pointer[sessionHandles]
 
 	keys keyedMutex
+
+	// split is Config.SplitSessions: write the split layout while the gate
+	// allows it (splitNow).
+	split bool
+
+	// gate is the Members whose allRead the split layout waits for, nil for
+	// none (GateSplit).
+	gate atomic.Pointer[Members]
 
 	wmu      sync.Mutex
 	watchers []*ownedWatch
@@ -170,7 +189,28 @@ type sessionHandles struct {
 // NewSessions returns the session store of the cell cfg describes, over c. The
 // bucket must exist: call Provision first.
 func NewSessions(c *Conn, cfg Config) *Sessions {
-	return &Sessions{c: c, bucket: cfg.SessionsBucket()}
+	return &Sessions{c: c, bucket: cfg.SessionsBucket(), split: cfg.SplitSessions}
+}
+
+// GateSplit makes the split layout (Config.SplitSessions) wait for m: a
+// write goes out split only while m is running, not fenced, and every peer
+// it has not declared dead says in its heartbeat that it reads the split
+// layout. Otherwise it goes out whole, which every release reads. The broker
+// calls it with the cell's Members. Without a gate the split layout follows
+// Config.SplitSessions alone. Each write decides once, as it starts.
+func (s *Sessions) GateSplit(m *Members) {
+	s.gate.Store(m)
+}
+
+// splitNow is whether a write that starts now goes out in the split layout.
+func (s *Sessions) splitNow() bool {
+	if !s.split {
+		return false
+	}
+
+	m := s.gate.Load()
+
+	return m == nil || m.allRead()
 }
 
 func (s *Sessions) handles(ctx context.Context) (*sessionHandles, error) {
@@ -289,33 +329,56 @@ type msgGetResponse struct {
 	} `json:"message"`
 }
 
-// read returns the state of key from the stream leader.
+// msgRead is the last message of one key as the stream leader has it.
+type msgRead struct {
+	state sessionState
+	rev   uint64
+	data  []byte // the value, when state is stateLive
+}
+
+// read returns the record on key from the stream leader. A split record comes
+// without its state: readSession adds it.
 func (s *Sessions) read(ctx context.Context, h *sessionHandles, key string) (sessionRead, error) {
+	m, err := s.readMsg(ctx, h, key)
+	if err != nil || m.state != stateLive {
+		return sessionRead{state: m.state, rev: m.rev}, err
+	}
+
+	rec, err := decodeSession(m.data)
+	if err != nil {
+		return sessionRead{}, err
+	}
+
+	return sessionRead{state: stateLive, rev: m.rev, rec: rec}, nil
+}
+
+// readMsg returns the last message of key from the stream leader.
+func (s *Sessions) readMsg(ctx context.Context, h *sessionHandles, key string) (msgRead, error) {
 	body, err := json.Marshal(msgGetRequest{LastBySubject: h.prefix + key})
 	if err != nil {
-		return sessionRead{}, fmt.Errorf("cluster: read session: %w", err)
+		return msgRead{}, fmt.Errorf("cluster: read session: %w", err)
 	}
 
 	reply, err := s.c.nc.RequestWithContext(ctx, h.getMsg, body)
 	if err != nil {
-		return sessionRead{}, s.wrapErr("read session", err)
+		return msgRead{}, s.wrapErr("read session", err)
 	}
 
 	var resp msgGetResponse
 	if err = json.Unmarshal(reply.Data, &resp); err != nil {
-		return sessionRead{}, fmt.Errorf("cluster: read session: bad reply: %w", err)
+		return msgRead{}, fmt.Errorf("cluster: read session: bad reply: %w", err)
 	}
 
 	if resp.Error != nil {
 		if resp.Error.ErrorCode == jetstream.JSErrCodeMessageNotFound {
-			return sessionRead{state: stateAbsent}, nil
+			return msgRead{state: stateAbsent}, nil
 		}
 
-		return sessionRead{}, s.wrapErr("read session", resp.Error)
+		return msgRead{}, s.wrapErr("read session", resp.Error)
 	}
 
 	if resp.Message == nil {
-		return sessionRead{}, errors.New("cluster: read session: empty reply")
+		return msgRead{}, errors.New("cluster: read session: empty reply")
 	}
 
 	m := resp.Message
@@ -324,20 +387,15 @@ func (s *Sessions) read(ctx context.Context, h *sessionHandles, key string) (ses
 
 	if len(m.Headers) > 0 {
 		if hdr, err = nats.DecodeHeadersMsg(m.Headers); err != nil {
-			return sessionRead{}, fmt.Errorf("cluster: read session: bad headers: %w", err)
+			return msgRead{}, fmt.Errorf("cluster: read session: bad headers: %w", err)
 		}
 	}
 
 	if isMarker(hdr) {
-		return sessionRead{state: stateMarker, rev: m.Sequence}, nil
+		return msgRead{state: stateMarker, rev: m.Sequence}, nil
 	}
 
-	rec, err := decodeSession(m.Data)
-	if err != nil {
-		return sessionRead{}, err
-	}
-
-	return sessionRead{state: stateLive, rev: m.Sequence, rec: rec}, nil
+	return msgRead{state: stateLive, rev: m.Sequence, data: m.Data}, nil
 }
 
 // isMarker reports whether a message's headers mark a delete, a purge or a
@@ -485,7 +543,7 @@ func (s *Sessions) AcquireWith(ctx context.Context, tenant, clientID, nodeID str
 	)
 
 	for attempt := 0; ; attempt++ {
-		cur, rerr := s.read(ctx, h, key)
+		cur, st, rerr := s.readSession(ctx, h, key)
 		if rerr != nil {
 			return nil, nil, 0, rerr
 		}
@@ -498,26 +556,25 @@ func (s *Sessions) AcquireWith(ctx context.Context, tenant, clientID, nodeID str
 			return nil, nil, 0, firstErr
 		}
 
-		var epoch uint64
-		if cur.rec != nil {
-			epoch = cur.rec.Epoch
-		}
+		split := s.splitNow()
 
-		next := build(cur.rec)
-		if next == nil {
-			next = new(SessionRecord)
-		}
-
-		next.Owner = nodeID
-		next.Epoch = epoch + 1
-
-		newRev, werr := s.write(ctx, h, key, next, cur.rev, 0)
+		next, newRev, werr := s.takeOver(ctx, h, key, nodeID, cur, split, build)
 		if werr == nil {
 			if cur.state != stateLive {
 				return next, nil, newRev, nil
 			}
 
-			return next, cur.rec, newRev, nil
+			prev = cur.rec
+
+			switch {
+			case cur.rec.StateRev == 0:
+			case !split:
+				next, prev, newRev = s.finalWhole(ctx, h, key, nodeID, cur, st, next, newRev, build)
+			case next.StateRev == cur.rec.StateRev:
+				next, prev = s.finalState(ctx, h, key, nodeID, cur, st, next, build)
+			}
+
+			return next, prev, newRev, nil
 		}
 
 		if !isLostCAS(werr) || cur.state == stateLive || attempt > 0 {
@@ -528,11 +585,182 @@ func (s *Sessions) AcquireWith(ctx context.Context, tenant, clientID, nodeID str
 	}
 }
 
+// built is build(prev) with Owner nodeID and the epoch one above prev's.
+func built(build func(*SessionRecord) *SessionRecord, prev *SessionRecord, nodeID string) *SessionRecord {
+	var epoch uint64
+	if prev != nil {
+		epoch = prev.Epoch
+	}
+
+	next := build(prev)
+	if next == nil {
+		next = new(SessionRecord)
+	}
+
+	next.Owner = nodeID
+	next.Epoch = epoch + 1
+
+	return next
+}
+
+// takeOver is one compare-and-set of an acquire, from the session cur read.
+// It returns the record it stored, with its StateRev, and the new revision.
+//
+// In the whole layout the record holds its state, and a state key the
+// previous split record had is left to finalWhole. In the split layout
+// only the record is written: a takeover that keeps the previous state keeps
+// its StateRev (the state key stays where it is). A whole record resumed into
+// the split layout has its state copied to the state key first, fenced on
+// cur. One that starts fresh sets StateRev past every revision the key had,
+// and past the state key's own Rev, read first, when the key has no message
+// at all: a state key can outlive its record and that record's marker when a
+// purge of it failed.
+func (s *Sessions) takeOver(ctx context.Context, h *sessionHandles, key, nodeID string, cur sessionRead, split bool,
+	build func(*SessionRecord) *SessionRecord,
+) (*SessionRecord, uint64, error) {
+	next := built(build, cur.rec, nodeID)
+
+	if !split {
+		next.StateRev = 0
+
+		rev, err := s.write(ctx, h, key, next, cur.rev, 0)
+
+		return next, rev, err
+	}
+
+	switch {
+	case cur.state == stateLive && sameState(next, cur.rec):
+		next.StateRev = cur.rec.StateRev
+
+		if next.StateRev == 0 {
+			if err := s.putState(ctx, h, key, stateOf(cur.rec), cur.rev, 0); err != nil {
+				return nil, 0, err
+			}
+
+			next.StateRev = cur.rev
+		}
+	case cur.state != stateAbsent:
+		// Every state ever written was fenced on a revision the key had,
+		// and cur.rev is its last.
+		next.StateRev = cur.rev + 1
+	default:
+		left, err := s.readState(ctx, h, key)
+		if err != nil {
+			return nil, 0, err
+		}
+
+		next.StateRev = cur.rev + 1
+		if left.st != nil {
+			next.StateRev = max(next.StateRev, left.st.Rev+1)
+		}
+	}
+
+	rev, err := s.write(ctx, h, key, ownershipOf(next, next.StateRev), cur.rev, 0)
+
+	return next, rev, err
+}
+
+// finalState runs after a split takeover that kept the previous state. The
+// previous owner's state writes are fenced on the revision this takeover
+// replaced, so any that landed between the first read and the takeover are
+// in the stream now and none can land after: the state is read again, and
+// when it moved, build runs again on it. A read that keeps failing leaves
+// the record as first built, logged at Warn.
+func (s *Sessions) finalState(ctx context.Context, h *sessionHandles, key, nodeID string, cur sessionRead, first stateRead,
+	next *SessionRecord, build func(*SessionRecord) *SessionRecord,
+) (rec, prev *SessionRecord) {
+	st, err := s.readState(ctx, h, key)
+	if err != nil {
+		s.c.logger.Warn("could not read a taken-over session's state again; it may miss the last write of its previous owner",
+			"key", key, "error", err)
+
+		return next, cur.rec
+	}
+
+	if st.rev == first.rev {
+		return next, cur.rec
+	}
+
+	prev = merge(ownershipOf(cur.rec, cur.rec.StateRev), st.st)
+
+	again := built(build, prev, nodeID)
+	again.StateRev = next.StateRev
+
+	return again, prev
+}
+
+// finalWhole runs after a whole-layout takeover of a split record, the
+// takeover at revision rev. The previous owner's state writes do not move the
+// record, so the compare-and-set could not see one that landed after the
+// first read; none can land now that the record moved. The state is read
+// again, and when it moved, build runs again on it and the record is written
+// again on top of the takeover. Then the state key is purged.
+//
+// A read that keeps failing leaves the record as first built, logged at Warn,
+// and so does a second write that loses: whoever moved the key since owns the
+// session and its state key.
+func (s *Sessions) finalWhole(ctx context.Context, h *sessionHandles, key, nodeID string, cur sessionRead, first stateRead,
+	next *SessionRecord, rev uint64, build func(*SessionRecord) *SessionRecord,
+) (rec, prev *SessionRecord, newRev uint64) {
+	prev = cur.rec
+
+	st, err := s.readState(ctx, h, key)
+
+	switch {
+	case err != nil:
+		s.c.logger.Warn("could not read a taken-over session's state again; it may miss the last write of its previous owner",
+			"key", key, "error", err)
+	case st.rev != first.rev:
+		moved := merge(ownershipOf(cur.rec, cur.rec.StateRev), st.st)
+
+		again := built(build, moved, nodeID)
+		again.StateRev = 0
+
+		stored, werr := s.write(ctx, h, key, again, rev, 0)
+		if werr != nil {
+			s.c.logger.Warn("could not store the last state write of a taken-over session's previous owner",
+				"key", key, "error", werr)
+
+			return next, prev, rev
+		}
+
+		next, prev, rev = again, moved, stored
+	}
+
+	s.dropState(ctx, h, key, rev)
+
+	return next, prev, rev
+}
+
 // Update stores rec on the session's key if the key is still at revision rev,
 // and returns the new revision. Losing returns an error wrapping ErrLostCAS.
 // The write carries no expiry: it clears any expiry an earlier Expire set.
+// In the split layout it writes the state key too, state first.
+//
+// Update, UpdateState and Expire set rec.StateRev, when they succeed, to the
+// layout they stored: 0 for whole, above 0 for split. The gate (GateSplit)
+// can change the layout from one write to the next, so pass the record back
+// with that StateRev on the session's next write: UpdateState writes only the
+// state key when it says split, and a state key under a whole record is
+// never read.
 func (s *Sessions) Update(ctx context.Context, tenant, clientID string, rev uint64, rec *SessionRecord) (uint64, error) {
-	return s.cas(ctx, "update session", tenant, clientID, rev, rec, 0)
+	return s.cas(ctx, "update session", tenant, clientID, rev, rec, 0, false)
+}
+
+// UpdateState is Update for a write that changes only the session's state
+// (subscriptions, cursor, QoS 2 bookkeeping), not who runs it, its will or
+// its expiry. In the split layout it writes the state key alone, fenced on
+// the session's key being at revision rev, and returns rev: the session's key
+// does not move, so the owned-sessions watch of every node skips it. A fence
+// that fails returns an error wrapping ErrLostCAS, as a lost Update does. In
+// the whole layout, or for a record still in it (StateRev 0), it is Update.
+// See Update for the StateRev it sets.
+//
+// The caller vouches that rec's other fields are what the key holds at rev,
+// and that the key at rev carries no expiry: UpdateState leaves an expiry an
+// earlier Expire set in place.
+func (s *Sessions) UpdateState(ctx context.Context, tenant, clientID string, rev uint64, rec *SessionRecord) (uint64, error) {
+	return s.cas(ctx, "update session state", tenant, clientID, rev, rec, 0, true)
 }
 
 // Expire stores rec on the session's key like Update, and makes the key expire
@@ -544,10 +772,15 @@ func (s *Sessions) Expire(ctx context.Context, tenant, clientID string, rev uint
 		return 0, fmt.Errorf("cluster: expire session: ttl %s: %w", ttl, tether.ErrInvalidInput)
 	}
 
-	return s.cas(ctx, "expire session", tenant, clientID, rev, rec, ttl)
+	return s.cas(ctx, "expire session", tenant, clientID, rev, rec, ttl, false)
 }
 
-func (s *Sessions) cas(ctx context.Context, op, tenant, clientID string, rev uint64, rec *SessionRecord, ttl time.Duration) (uint64, error) {
+// cas writes rec as a compare-and-set from rev, in the layout splitNow
+// picks as it starts, and sets rec.StateRev to that layout when it succeeds.
+// stateOnly writes only the state of a split record (UpdateState).
+func (s *Sessions) cas(ctx context.Context, op, tenant, clientID string, rev uint64, rec *SessionRecord, ttl time.Duration,
+	stateOnly bool,
+) (uint64, error) {
 	key, err := sessionKey(tenant, clientID)
 	if err != nil {
 		return 0, err
@@ -571,16 +804,34 @@ func (s *Sessions) cas(ctx context.Context, op, tenant, clientID string, rev uin
 	}
 	defer unlock()
 
-	newRev, err := s.write(ctx, h, key, rec, rev, ttl)
+	var newRev uint64
+
+	stateRev := rec.StateRev
+
+	switch {
+	case !s.splitNow():
+		newRev, err = s.writeWhole(ctx, h, key, rec, rev, ttl)
+		stateRev = 0
+	case stateOnly && rec.StateRev > 0:
+		newRev, err = rev, s.putState(ctx, h, key, stateOf(rec), rev, 0)
+	default:
+		newRev, err = s.writeSplit(ctx, h, key, rec, rev, ttl)
+		stateRev = rev
+	}
+
 	if err != nil {
 		return 0, s.wrapErr(op, err)
 	}
+
+	rec.StateRev = stateRev
 
 	return newRev, nil
 }
 
 // Delete removes the session's key if it is still at revision rev. It leaves a
-// purge marker that expires after the bucket's limit marker TTL.
+// purge marker that expires after the bucket's limit marker TTL. It reads the
+// key first: a split record's state key is purged before it, fenced on rev,
+// whatever this node's layout.
 func (s *Sessions) Delete(ctx context.Context, tenant, clientID string, rev uint64) error {
 	key, err := sessionKey(tenant, clientID)
 	if err != nil {
@@ -605,6 +856,10 @@ func (s *Sessions) Delete(ctx context.Context, tenant, clientID string, rev uint
 	}
 	defer unlock()
 
+	if serr := s.deleteState(ctx, h, key, rev); serr != nil {
+		return serr
+	}
+
 	ws := s.watcherSnapshot()
 	for _, w := range ws {
 		w.begin(key)
@@ -627,8 +882,35 @@ func (s *Sessions) Delete(ctx context.Context, tenant, clientID string, rev uint
 	return nil
 }
 
-// Get returns the session on a key and its revision. A missing or expired
-// session returns an error wrapping tether.ErrNotFound.
+// deleteState purges the state key of a split record at revision rev, before
+// Delete purges the record. A key at another revision is left to fail
+// Delete's purge as a lost CAS, and one whose record does not decode is
+// deleted as it is.
+func (s *Sessions) deleteState(ctx context.Context, h *sessionHandles, key string, rev uint64) error {
+	m, err := s.readMsg(ctx, h, key)
+	if err != nil {
+		return err
+	}
+
+	if m.state != stateLive || m.rev != rev {
+		return nil
+	}
+
+	rec, derr := decodeSession(m.data)
+	if derr != nil || rec.StateRev == 0 {
+		return nil
+	}
+
+	if err = s.purgeState(ctx, h, key, rev); err != nil {
+		return s.wrapErr("delete session", err)
+	}
+
+	return nil
+}
+
+// Get returns the session on a key, with its state in either layout, and the
+// key's revision. A missing or expired session returns an error wrapping
+// tether.ErrNotFound.
 func (s *Sessions) Get(ctx context.Context, tenant, clientID string) (*SessionRecord, uint64, error) {
 	key, err := sessionKey(tenant, clientID)
 	if err != nil {
@@ -643,7 +925,7 @@ func (s *Sessions) Get(ctx context.Context, tenant, clientID string) (*SessionRe
 		return nil, 0, err
 	}
 
-	cur, err := s.read(ctx, h, key)
+	cur, _, err := s.readSession(ctx, h, key)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -690,14 +972,15 @@ func (s *Sessions) Entries(ctx context.Context, tenant string) ([]SessionEntry, 
 
 	prefix, _, _ := strings.Cut(probe, ".")
 
-	return s.scan(ctx, prefix+".>", "list sessions", nil)
+	return s.scan(ctx, prefix+".*", "list sessions", nil)
 }
 
 // OwnedBy returns every live session of the cell, in any tenant, whose record
-// names one of nodeIDs as its owner, in no particular order. It reads the
-// whole bucket through a watcher, so it costs one pass over every key of the
-// cell however many nodes it asks for. The revisions are those the pass read:
-// a write that uses one loses its CAS if the key moved since.
+// names one of nodeIDs as its owner, in no particular order. It reads every
+// session key of the cell through a watcher, so it costs one pass over the
+// cell however many nodes it asks for, plus a read of the state key of each
+// split record it returns. The revisions are those the pass read: a write
+// that uses one loses its CAS if the key moved since.
 func (s *Sessions) OwnedBy(ctx context.Context, nodeIDs ...string) ([]SessionEntry, error) {
 	if len(nodeIDs) == 0 {
 		return nil, fmt.Errorf("cluster: owned sessions: no node ID: %w", tether.ErrInvalidInput)
@@ -713,15 +996,16 @@ func (s *Sessions) OwnedBy(ctx context.Context, nodeIDs ...string) ([]SessionEnt
 		want[id] = struct{}{}
 	}
 
-	return s.scan(ctx, ">", "list owned sessions", func(rec *SessionRecord) bool {
+	return s.scan(ctx, ownershipFilter, "list owned sessions", func(rec *SessionRecord) bool {
 		_, ok := want[rec.Owner]
 
 		return ok
 	})
 }
 
-// scan reads the keys under filter through a watcher and returns those whose
-// record keep accepts (all of them when keep is nil).
+// scan reads the session keys under filter through a watcher and returns
+// those whose record keep accepts (all of them when keep is nil), each with
+// its state. filter must match session keys only, never state keys.
 func (s *Sessions) scan(ctx context.Context, filter, op string, keep func(*SessionRecord) bool) ([]SessionEntry, error) {
 	h, err := s.handles(ctx)
 	if err != nil {
@@ -746,6 +1030,10 @@ func (s *Sessions) scan(ctx context.Context, filter, op string, keep func(*Sessi
 			}
 
 			if e == nil {
+				if err := s.readStates(ctx, h, op, out); err != nil {
+					return nil, s.wrapErr(op, err)
+				}
+
 				return out, nil
 			}
 

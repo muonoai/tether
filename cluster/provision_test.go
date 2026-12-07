@@ -130,20 +130,32 @@ func (k *flakyKV) Put(ctx context.Context, key string, value []byte) (uint64, er
 }
 
 func (k *flakyKV) WatchAll(ctx context.Context, opts ...jetstream.WatchOpt) (jetstream.KeyWatcher, error) {
+	if k.missWatch() {
+		return nil, context.DeadlineExceeded
+	}
+
+	return k.KeyValue.WatchAll(ctx, opts...)
+}
+
+func (k *flakyKV) Watch(ctx context.Context, keys string, opts ...jetstream.WatchOpt) (jetstream.KeyWatcher, error) {
+	if k.missWatch() {
+		return nil, context.DeadlineExceeded
+	}
+
+	return k.KeyValue.Watch(ctx, keys, opts...)
+}
+
+// missWatch reports whether this watch goes unanswered.
+func (k *flakyKV) missWatch() bool {
 	k.f.mu.Lock()
+	defer k.f.mu.Unlock()
 
 	miss := k.f.watchMisses > 0
 	if miss {
 		k.f.watchMisses--
 	}
 
-	k.f.mu.Unlock()
-
-	if miss {
-		return nil, context.DeadlineExceeded
-	}
-
-	return k.KeyValue.WatchAll(ctx, opts...)
+	return miss
 }
 
 // A node with automatic replicas that counts fewer servers than the cell has
