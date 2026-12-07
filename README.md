@@ -430,6 +430,7 @@ tether:
 | `tether.broker.max_packet_size` | `1048576` | Largest MQTT packet, and the largest HTTP publish payload |
 | `tether.broker.max_topic_length` | `1024` | A longer topic is refused with reason code 0x90 |
 | `tether.broker.max_inflight` | `1024` | QoS 1 and 2 messages in flight per client, an offline session's queue included. Past it, messages for that client are dropped |
+| `tether.broker.max_keep_alive` | off | The longest keep alive a 5.0 client may use. One that asks for more, or for none, is told this one as Server Keep Alive on its CONNACK. 3.1.1 clients keep their own |
 | `tether.jwt` | off | Authsome JWT clients. See [Users and apps over JWT](#users-and-apps-over-jwt) |
 | `tether.cluster` | off | Run the node in a cell. See [Run a cell](#run-a-cell) and the commented block in [`tether.example.yaml`](tether.example.yaml) |
 | `tether.metering` | off | Send each tenant's usage to Ledger every `interval` (`60s`), under the keys in `features`. See [Billing and audit](#billing-and-audit) |

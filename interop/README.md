@@ -35,6 +35,7 @@ Flags worth knowing:
 | `-port` | `18831` | MQTT port of the first node; the others take the next ports |
 | `-nats-port` | `14222` | NATS client port of the first cell node; routes listen 100 above |
 | `-grant` | `#` | comma-separated filters granted for publish and subscribe |
+| `-max-keep-alive` | `60s` | `broker.Config.MaxKeepAlive`, sent as Server Keep Alive to a 5.0 client asking for more or for none. 60 is the suite's own reference broker setting, which `test_server_keep_alive` checks for. `0` turns it off |
 | `-log-level` | `info` | `debug` is very noisy; mochi prints whole packets |
 
 The suite sends no username and no password, so the harness authenticates any client into one tenant with `auth.NewStatic` (keyed on the empty username) and grants everything in `-grant`. A `#` grant never covers a topic that starts with `$`. That matters for `test_dollar_topics`: pass `-grant '#,$TopicA/#'` and it passes. Without it the 5.0 test passes anyway, and the 3.1.1 one fails because the refused publish closes the connection.

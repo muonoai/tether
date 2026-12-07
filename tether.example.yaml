@@ -95,6 +95,12 @@ tether:
     # that client are dropped.
     max_inflight: 1024
 
+    # The longest keep alive a 5.0 client may use. One that asks for more, or
+    # for none, is told this one in its CONNACK, so a dead connection is
+    # noticed within one and a half times it. Off when unset; 3.1.1 clients
+    # keep their own whatever it says.
+    # max_keep_alive: 5m
+
   # Lets users and service accounts connect with an authsome JWT as the MQTT
   # password (username = the token's sub), next to device keys. Off while
   # this block is absent. The tokens need an org_id claim, which authsome does

@@ -290,3 +290,99 @@ func TestDisconnectReachesWritingClient(t *testing.T) {
 			requireClosedSilently(t, conn)
 		})
 }
+
+// A 5.0 client asking for a keep alive above MaxKeepAlive, or for none, gets
+// MaxKeepAlive as Server Keep Alive, and the broker holds it to it. One
+// asking for less keeps its own and hears nothing, and so does a 3.1.1
+// client, which has no way to be told.
+func TestServerKeepAlive(t *testing.T) {
+	cfg := testConfig()
+	cfg.MaxKeepAlive = time.Second
+
+	connect := func(t *testing.T, addr string, version byte, keepAlive uint16) (net.Conn, []byte) {
+		t.Helper()
+
+		conn, err := dial(t, addr)
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = conn.Close() })
+
+		if version == 5 {
+			_, err = (&packets.Connect{
+				ProtocolName: "MQTT", ProtocolVersion: 5, ClientID: "ka", CleanStart: true, KeepAlive: keepAlive,
+				Username: "u1", UsernameFlag: true, Password: []byte("s"), PasswordFlag: true,
+				Properties: &packets.Properties{},
+			}).WriteTo(conn)
+		} else {
+			// paho.golang writes only 5.0 packets.
+			_, err = conn.Write(rawConnect311Packet("ka", keepAlive))
+		}
+
+		require.NoError(t, err)
+
+		return conn, readFrame(t, conn)
+	}
+
+	connack5 := func(t *testing.T, addr string, keepAlive uint16) (net.Conn, *packets.Connack) {
+		t.Helper()
+
+		conn, frame := connect(t, addr, 5, keepAlive)
+		cp, err := packets.ReadPacket(bytes.NewReader(frame))
+		require.NoError(t, err)
+		require.Equal(t, packets.CONNACK, cp.Type)
+
+		ack := cp.Content.(*packets.Connack)
+		require.Equal(t, byte(0), ack.ReasonCode)
+
+		return conn, ack
+	}
+
+	wireModesWith(t, cfg, acl.Rules{Publish: []string{"#"}}, nil, func(t *testing.T, addr string, _ *auditSpy) {
+		for _, ka := range []uint16{0, 120} {
+			conn, ack := connack5(t, addr, ka)
+			require.NotNil(t, ack.Properties.ServerKeepAlive, "keep alive %d", ka)
+			assert.Equal(t, uint16(1), *ack.Properties.ServerKeepAlive, "keep alive %d", ka)
+
+			// Silent past one and a half times the server's keep alive,
+			// the client is gone, whatever it asked for.
+			start := time.Now()
+			requireClosedSilently(t, conn)
+			assert.Less(t, time.Since(start), 10*time.Second, "keep alive %d", ka)
+		}
+
+		_, ack := connack5(t, addr, 1)
+		assert.Nil(t, ack.Properties.ServerKeepAlive, "a keep alive under the cap")
+
+		conn, frame := connect(t, addr, 4, 120)
+		assert.Equal(t, []byte{0x20, 0x02, 0x00, 0x00}, frame, "3.1.1 CONNACK")
+
+		// The 3.1.1 client keeps its 120 seconds: still open after the
+		// 5.0 one would have gone.
+		require.NoError(t, conn.SetReadDeadline(time.Now().Add(2*time.Second)))
+
+		_, err := conn.Read(make([]byte, 1))
+
+		var ne net.Error
+		require.ErrorAs(t, err, &ne)
+		assert.True(t, ne.Timeout(), "3.1.1 connection closed: %v", err)
+	})
+}
+
+// rawConnect311Packet is a clean 3.1.1 CONNECT of u1 with the given keep
+// alive.
+func rawConnect311Packet(clientID string, keepAlive uint16) []byte {
+	var body bytes.Buffer
+
+	str := func(s string) {
+		_ = binary.Write(&body, binary.BigEndian, uint16(len(s)))
+		body.WriteString(s)
+	}
+
+	str("MQTT")
+	body.Write([]byte{4, 0xC2})
+	_ = binary.Write(&body, binary.BigEndian, keepAlive)
+	str(clientID)
+	str("u1")
+	str("s")
+
+	return append([]byte{0x10, byte(body.Len())}, body.Bytes()...)
+}
