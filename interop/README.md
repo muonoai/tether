@@ -35,6 +35,7 @@ Flags worth knowing:
 | `-port` | `18831` | MQTT port of the first node; the others take the next ports |
 | `-nats-port` | `14222` | NATS client port of the first cell node; routes listen 100 above |
 | `-grant` | `#` | comma-separated filters granted for publish and subscribe |
+| `-max-keep-alive` | `60s` | `broker.Config.MaxKeepAlive`, sent as Server Keep Alive to a 5.0 client asking for more or for none. 60 is the suite's own reference broker setting, which `test_server_keep_alive` checks for. `0` turns it off |
 | `-log-level` | `info` | `debug` is very noisy; mochi prints whole packets |
 
 The suite sends no username and no password, so the harness authenticates any client into one tenant with `auth.NewStatic` (keyed on the empty username) and grants everything in `-grant`. A `#` grant never covers a topic that starts with `$`. That matters for `test_dollar_topics`: pass `-grant '#,$TopicA/#'` and it passes. Without it the 5.0 test passes anyway, and the 3.1.1 one fails because the refused publish closes the connection.
@@ -49,6 +50,8 @@ The suite sends no username and no password, so the harness authenticates any cl
 
 Each run needs a fresh broker. The suite leaves retained messages and sessions behind, and a test that fails before its own cleanup leaves them for the next one: when `test_retained_message` failed, it broke `test_subscribe_identifiers` too. `run.sh` starts a new broker for every run.
 
-`test_subscribe_failure` can't pass with this harness. It wants a topic (`test/nosubscribe`) that the broker refuses, and Tether's grants only allow, so a `#` grant can't carve out an exception.
+`test_subscribe_failure` can't pass with this harness. It wants a topic (`test/nosubscribe`) that the broker refuses, and Tether's grants only allow, so a `#` grant can't carve out an exception. Narrower grants don't help either: the same client subscribes to `+/+` in other tests, and any grant that covers `+/+` covers `test/nosubscribe`.
+
+`test_server_topic_alias` can't pass by design: Tether never assigns a topic alias.
 
 Lint the harness with `golangci-lint run ./interop/...` from the repo root.

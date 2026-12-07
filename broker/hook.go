@@ -518,6 +518,7 @@ func (h *hook) OnSessionEstablish(cl *mqtt.Client, _ packets.Packet) {
 	}
 
 	h.capSessionExpiry(cl, st)
+	h.capKeepAlive(cl)
 
 	// bind also abandons the pipe of a connection this one takes over
 	// (clientState.closePipe), before mochi clones its inflight map. That
@@ -658,6 +659,23 @@ func (h *hook) OnPacketRead(cl *mqtt.Client, pk packets.Packet) (packets.Packet,
 	}
 
 	return pk, nil
+}
+
+// capKeepAlive lowers a 5.0 client's keep alive to MaxKeepAlive when it
+// asked for more or for none. Mochi then puts it on the CONNACK as Server
+// Keep Alive, which the client must use [MQTT-3.2.2-21], and its read loop
+// times the connection out at one and a half times it from the first read
+// after the CONNACK. A 3.1.1 client can't be told, so it keeps its own.
+func (h *hook) capKeepAlive(cl *mqtt.Client) {
+	limit := h.b.cfg.keepAliveCap()
+	if limit == 0 || cl.Properties.ProtocolVersion < 5 {
+		return
+	}
+
+	if ka := cl.State.Keepalive; ka == 0 || ka > limit {
+		cl.State.Keepalive = limit
+		cl.State.ServerKeepalive = true
+	}
 }
 
 // reject closes the connection over a bad PUBLISH. A 5.0 client gets a

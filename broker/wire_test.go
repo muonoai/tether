@@ -28,11 +28,31 @@ import (
 func wireModes(t *testing.T, rules acl.Rules, fn func(t *testing.T, addr string, spy *auditSpy)) {
 	t.Helper()
 
+	wireModesWith(t, testConfig(), rules, nil, fn)
+}
+
+// wireModesWith is wireModes with cfg, and before (when not nil) run on each
+// broker before it starts.
+func wireModesWith(t *testing.T, cfg Config, rules acl.Rules, before func(*Broker),
+	fn func(t *testing.T, addr string, spy *auditSpy),
+) {
+	t.Helper()
+
+	setup := func(spy *auditSpy) func(*Broker) {
+		return func(b *Broker) {
+			withAudit(spy)(b)
+
+			if before != nil {
+				before(b)
+			}
+		}
+	}
+
 	t.Run("single node", func(t *testing.T) {
 		tn := newTenant(tenant.Limits{})
 		spy := &auditSpy{}
-		b := startBrokerWith(t, testConfig(), map[string]*auth.Identity{"u1": ident(tn, "u1")},
-			map[string]acl.Rules{"u1": rules}, withAudit(spy))
+		b := startBrokerWith(t, cfg, map[string]*auth.Identity{"u1": ident(tn, "u1")},
+			map[string]acl.Rules{"u1": rules}, setup(spy))
 
 		fn(t, b.Addr().String(), spy)
 	})
@@ -40,8 +60,8 @@ func wireModes(t *testing.T, rules acl.Rules, fn func(t *testing.T, addr string,
 	t.Run("cell", func(t *testing.T) {
 		tn := newTenant(tenant.Limits{})
 		spy := &auditSpy{}
-		c := startClusterWith(t, 1, testConfig(), map[string]*auth.Identity{"u1": ident(tn, "u1")},
-			fakePerms{rules: map[string]acl.Rules{"u1": rules}}, withAudit(spy))
+		c := startClusterWith(t, 1, cfg, map[string]*auth.Identity{"u1": ident(tn, "u1")},
+			fakePerms{rules: map[string]acl.Rules{"u1": rules}}, setup(spy))
 
 		fn(t, c.addr(0), spy)
 	})
@@ -227,4 +247,142 @@ func TestTakeoverDisconnect(t *testing.T) {
 			assert.Equal(t, 0x8e, ev.Meta["reason_code"], ev.ClientID)
 		}
 	})
+}
+
+// A client still writing when the broker disconnects it reads the
+// DISCONNECT anyway. Over the receive maximum the broker sends DISCONNECT
+// 0x93 behind the PUBRECs it already owed, and the client answers each
+// PUBREC with a PUBREL before it gets there, the way the Paho suite's
+// test_flow_control2 does. A socket closed outright answered the first
+// PUBREL with a reset, and the client got a broken pipe or ECONNRESET in
+// place of the DISCONNECT.
+func TestDisconnectReachesWritingClient(t *testing.T) {
+	const limit = 256
+
+	wireModesWith(t, testConfig(), acl.Rules{Publish: []string{"#"}}, func(b *Broker) { b.receiveMaximum = limit },
+		func(t *testing.T, addr string, _ *auditSpy) {
+			conn := rawConnect5(t, addr, "flow", "u1")
+
+			for id := uint16(1); id <= limit+1; id++ {
+				writePacket(t, conn, &packets.Publish{
+					Topic: "flow/x", QoS: 2, PacketID: id, Payload: []byte("x"), Properties: &packets.Properties{},
+				})
+			}
+
+			// Let the broker close its end before the first PUBREL goes out.
+			time.Sleep(200 * time.Millisecond)
+
+			for {
+				frame := readFrame(t, conn)
+				if frame[0] == 0x50 {
+					writePacket(t, conn, &packets.Pubrel{PacketID: binary.BigEndian.Uint16(frame[2:4])})
+
+					continue
+				}
+
+				require.Equal(t, byte(0xe0), frame[0], "want DISCONNECT, got % x", frame)
+				require.GreaterOrEqual(t, len(frame), 3)
+				assert.Equal(t, byte(0x93), frame[2], "reason code")
+
+				break
+			}
+
+			requireClosedSilently(t, conn)
+		})
+}
+
+// A 5.0 client asking for a keep alive above MaxKeepAlive, or for none, gets
+// MaxKeepAlive as Server Keep Alive, and the broker holds it to it. One
+// asking for less keeps its own and hears nothing, and so does a 3.1.1
+// client, which has no way to be told.
+func TestServerKeepAlive(t *testing.T) {
+	cfg := testConfig()
+	cfg.MaxKeepAlive = time.Second
+
+	connect := func(t *testing.T, addr string, version byte, keepAlive uint16) (net.Conn, []byte) {
+		t.Helper()
+
+		conn, err := dial(t, addr)
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = conn.Close() })
+
+		if version == 5 {
+			_, err = (&packets.Connect{
+				ProtocolName: "MQTT", ProtocolVersion: 5, ClientID: "ka", CleanStart: true, KeepAlive: keepAlive,
+				Username: "u1", UsernameFlag: true, Password: []byte("s"), PasswordFlag: true,
+				Properties: &packets.Properties{},
+			}).WriteTo(conn)
+		} else {
+			// paho.golang writes only 5.0 packets.
+			_, err = conn.Write(rawConnect311Packet("ka", keepAlive))
+		}
+
+		require.NoError(t, err)
+
+		return conn, readFrame(t, conn)
+	}
+
+	connack5 := func(t *testing.T, addr string, keepAlive uint16) (net.Conn, *packets.Connack) {
+		t.Helper()
+
+		conn, frame := connect(t, addr, 5, keepAlive)
+		cp, err := packets.ReadPacket(bytes.NewReader(frame))
+		require.NoError(t, err)
+		require.Equal(t, packets.CONNACK, cp.Type)
+
+		ack := cp.Content.(*packets.Connack)
+		require.Equal(t, byte(0), ack.ReasonCode)
+
+		return conn, ack
+	}
+
+	wireModesWith(t, cfg, acl.Rules{Publish: []string{"#"}}, nil, func(t *testing.T, addr string, _ *auditSpy) {
+		for _, ka := range []uint16{0, 120} {
+			conn, ack := connack5(t, addr, ka)
+			require.NotNil(t, ack.Properties.ServerKeepAlive, "keep alive %d", ka)
+			assert.Equal(t, uint16(1), *ack.Properties.ServerKeepAlive, "keep alive %d", ka)
+
+			// Silent past one and a half times the server's keep alive,
+			// the client is gone, whatever it asked for.
+			start := time.Now()
+			requireClosedSilently(t, conn)
+			assert.Less(t, time.Since(start), 10*time.Second, "keep alive %d", ka)
+		}
+
+		_, ack := connack5(t, addr, 1)
+		assert.Nil(t, ack.Properties.ServerKeepAlive, "a keep alive under the cap")
+
+		conn, frame := connect(t, addr, 4, 120)
+		assert.Equal(t, []byte{0x20, 0x02, 0x00, 0x00}, frame, "3.1.1 CONNACK")
+
+		// The 3.1.1 client keeps its 120 seconds: still open after the
+		// 5.0 one would have gone.
+		require.NoError(t, conn.SetReadDeadline(time.Now().Add(2*time.Second)))
+
+		_, err := conn.Read(make([]byte, 1))
+
+		var ne net.Error
+		require.ErrorAs(t, err, &ne)
+		assert.True(t, ne.Timeout(), "3.1.1 connection closed: %v", err)
+	})
+}
+
+// rawConnect311Packet is a clean 3.1.1 CONNECT of u1 with the given keep
+// alive.
+func rawConnect311Packet(clientID string, keepAlive uint16) []byte {
+	var body bytes.Buffer
+
+	str := func(s string) {
+		_ = binary.Write(&body, binary.BigEndian, uint16(len(s)))
+		body.WriteString(s)
+	}
+
+	str("MQTT")
+	body.Write([]byte{4, 0xC2})
+	_ = binary.Write(&body, binary.BigEndian, keepAlive)
+	str(clientID)
+	str("u1")
+	str("s")
+
+	return append([]byte{0x10, byte(body.Len())}, body.Bytes()...)
 }

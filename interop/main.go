@@ -55,6 +55,8 @@ type options struct {
 	dataDir  string
 	logLevel string
 	grants   []string
+
+	maxKeepAlive time.Duration
 }
 
 // node is one running broker and what it needs closed after it.
@@ -160,6 +162,12 @@ func parseFlags(args []string) (options, error) {
 	fs.StringVar(&o.dataDir, "data-dir", "", "directory for the embedded JetStream stores (default: a temp directory removed on exit)")
 	fs.StringVar(&o.logLevel, "log-level", "info", "debug, info, warn or error")
 
+	// The suite's reference broker runs with serverKeepAlive 60
+	// (interoperability/mqtt/brokers/start.py), and test_server_keep_alive
+	// expects exactly that on its CONNACK.
+	fs.DurationVar(&o.maxKeepAlive, "max-keep-alive", 60*time.Second,
+		"broker.Config.MaxKeepAlive: the keep alive cap sent as Server Keep Alive (0 turns it off)")
+
 	var grant string
 
 	fs.StringVar(&grant, "grant", "#", "comma-separated filters granted for publish and subscribe")
@@ -191,16 +199,18 @@ func newLogger(level string) (*slog.Logger, error) {
 	return slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: lv})), nil
 }
 
-// brokerConfig is the default config listening on host:port.
-func brokerConfig(host string, port int) broker.Config {
+// brokerConfig is the default config listening on o.host and port, with
+// o's keep alive cap.
+func brokerConfig(o options, port int) broker.Config {
 	cfg := broker.DefaultConfig()
-	cfg.TCPAddress = fmt.Sprintf("%s:%d", host, port)
+	cfg.TCPAddress = fmt.Sprintf("%s:%d", o.host, port)
+	cfg.MaxKeepAlive = o.maxKeepAlive
 
 	return cfg
 }
 
 func startSingle(ctx context.Context, o options, ids map[string]*auth.Identity, logger *slog.Logger) ([]*node, error) {
-	b, err := broker.New(brokerConfig(o.host, o.port), broker.Deps{
+	b, err := broker.New(brokerConfig(o, o.port), broker.Deps{
 		Auth:   auth.NewStatic(ids),
 		Perms:  allowAll{grants: o.grants},
 		Logger: logger.With("node", "n1"),
@@ -294,7 +304,7 @@ func startCell(ctx context.Context, o options, dir string, ids map[string]*auth.
 	}
 
 	for i, n := range nodes {
-		if err := startNode(ctx, n, cfgs[i], brokerConfig(o.host, o.port+i), allowAll{grants: o.grants}, ids, logger); err != nil {
+		if err := startNode(ctx, n, cfgs[i], brokerConfig(o, o.port+i), allowAll{grants: o.grants}, ids, logger); err != nil {
 			return nodes, fmt.Errorf("%s: %w", n.id, err)
 		}
 	}

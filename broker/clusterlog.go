@@ -395,6 +395,10 @@ type pubPipe struct {
 	// inflight map (reserve) and whose commit has not been seen. abandoned
 	// is set by close; after it nothing is reserved or marked committed, so
 	// every reservation either belongs to a committed publish or is removed.
+	// wmu is held by ack from its last check of the pipe to the end of its
+	// write, so stopAcks can wait out a write already under way.
+	wmu sync.Mutex
+
 	mu        sync.Mutex
 	pending   int
 	held      map[uint16]struct{}
@@ -573,6 +577,7 @@ func (p *pubPipe) admit() bool {
 
 		if p.cl.Properties.ProtocolVersion == 5 {
 			p.b.log.Info("tether: receive maximum exceeded", slog.String("client", p.cl.ID), slog.Int("outstanding", out), slog.Int("limit", limit))
+			p.stopAcks()
 			disconnect(p.srv, p.b.log, p.cl, p.cl.ID, packets.ErrReceiveMaximum)
 
 			return false
@@ -591,6 +596,34 @@ func (p *pubPipe) admit() bool {
 				return false
 			}
 		}
+	}
+}
+
+// stopAcks ends the pipe before the receive maximum's DISCONNECT, so that
+// no PUBACK or PUBREC follows it on the wire [MQTT-3.14.4-1]. The writer
+// writes acks as commits come back, so one for an earlier publish could
+// otherwise land right after the DISCONNECT. No ack is written once the
+// context is cancelled, and one already being written is waited out, for at
+// most disconnectWait: a client that isn't reading holds that write, and
+// disconnect gives up on it after as long. The publishes left unacked are
+// the client's to send again, as when any connection ends.
+func (p *pubPipe) stopAcks() {
+	p.cancel()
+
+	idle := make(chan struct{})
+
+	go func() {
+		p.wmu.Lock()
+		close(idle)
+		p.wmu.Unlock()
+	}()
+
+	timer := time.NewTimer(disconnectWait)
+	defer timer.Stop()
+
+	select {
+	case <-idle:
+	case <-timer.C:
 	}
 }
 
@@ -1147,6 +1180,9 @@ func (p *pubPipe) retain(it *pubItem) bool {
 // reports false when the connection has ended.
 func (p *pubPipe) ack(it *pubItem) bool {
 	defer p.done()
+
+	p.wmu.Lock()
+	defer p.wmu.Unlock()
 
 	if p.ctx.Err() != nil || p.cl.Closed() {
 		return false
