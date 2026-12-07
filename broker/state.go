@@ -78,6 +78,11 @@ type clientState struct {
 	ended     chan struct{}
 	endedOnce sync.Once
 
+	// movedTo is the Server Reference of the DISCONNECT 0x9C that moves the
+	// connection to the node its tenant belongs on (clusterpin.go). Nil
+	// until a move starts.
+	movedTo atomic.Pointer[string]
+
 	// pipe carries the connection's QoS 1 and 2 publishes to the log
 	// (clusterlog.go). Cluster mode only; set before the state is
 	// registered and never changed.
@@ -300,8 +305,9 @@ const (
 // the new connection during a session takeover. byID points at the state of
 // the connection that currently owns a namespaced client ID.
 //
-// refusals holds the CONNACK reason a refused connection should get, from
-// OnConnectAuthenticate until OnPacketEncode rewrites mochi's default CONNACK.
+// refusals holds the CONNACK reason a refused connection should get, and the
+// Server Reference of a redirect (clusterpin.go), from OnConnectAuthenticate
+// until OnPacketEncode rewrites mochi's default CONNACK.
 //
 // closing holds the states a sweep or a stale bind dropped, whose
 // connections may still be tearing down, so lastHook can still mark them
@@ -312,7 +318,7 @@ type registry struct {
 	mu       sync.RWMutex
 	byClient map[*mqtt.Client]*clientState
 	byID     map[string]*clientState
-	refusals map[*mqtt.Client]packets.Code
+	refusals map[*mqtt.Client]refusal
 	closing  map[*mqtt.Client]closingState
 	deleting map[string]struct{}
 }
@@ -332,7 +338,7 @@ func newRegistry() *registry {
 	return &registry{
 		byClient: make(map[*mqtt.Client]*clientState),
 		byID:     make(map[string]*clientState),
-		refusals: make(map[*mqtt.Client]packets.Code),
+		refusals: make(map[*mqtt.Client]refusal),
 		closing:  make(map[*mqtt.Client]closingState),
 		deleting: make(map[string]struct{}),
 	}
@@ -596,23 +602,30 @@ func (r *registry) hasID(nsID string) bool {
 	return ok
 }
 
-func (r *registry) refuse(cl *mqtt.Client, code packets.Code) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-
-	r.refusals[cl] = code
+// refusal is the CONNACK a refused connection gets: its reason and, for a
+// redirect (0x9C), the Server Reference.
+type refusal struct {
+	code      packets.Code
+	serverRef string
 }
 
-func (r *registry) takeRefusal(cl *mqtt.Client) (packets.Code, bool) {
+func (r *registry) refuse(cl *mqtt.Client, code packets.Code, serverRef string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
-	code, ok := r.refusals[cl]
+	r.refusals[cl] = refusal{code: code, serverRef: serverRef}
+}
+
+func (r *registry) takeRefusal(cl *mqtt.Client) (refusal, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	rf, ok := r.refusals[cl]
 	if ok {
 		delete(r.refusals, cl)
 	}
 
-	return code, ok
+	return rf, ok
 }
 
 // namespacedID is the client ID mochi stores for a tenant's client.

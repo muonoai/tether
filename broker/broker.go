@@ -322,6 +322,10 @@ func (b *Broker) Start(ctx context.Context) error {
 			// the sweep of dead peers' keys (sweepDead).
 			b.cluster.goLive(func() { b.reclaim(b.cluster.Config.NodeID) })
 			b.cluster.goLive(b.sweepLoop)
+
+			// Clients that belong on other nodes of the cell move there
+			// (clusterpin.go).
+			b.cluster.goLive(b.pinLoop)
 		}
 	}
 
