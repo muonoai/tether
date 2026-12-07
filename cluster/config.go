@@ -108,9 +108,12 @@ type Config struct {
 	// changes while the session runs (cursor, subscriptions, QoS 2) on its
 	// own key next to it, so the owned-sessions watch only reads ownership
 	// changes. Every node reads both layouts whatever this says, so nodes
-	// can turn it on one at a time. Turn it on only once no node in the
-	// cell runs a release that cannot read the split layout, and do not go
-	// back to such a release afterwards.
+	// can turn it on one at a time. Under a broker with Members the node
+	// still writes sessions whole while any live node runs a release that
+	// cannot read the split layout (Sessions.GateSplit), so an upgrade can
+	// turn it on before the last old node is gone. Sessions already written
+	// split stay split until they are written again, so do not go back to
+	// such a release once it is on.
 	SplitSessions bool `yaml:"split_sessions" json:"split_sessions"`
 }
 

@@ -330,6 +330,12 @@ func newClusterNode(c *Cluster, log *slog.Logger, deliver func(tenantID, name st
 		n.Sessions = cluster.NewSessions(c.Conn, c.Config)
 	}
 
+	if c.Members != nil {
+		// Write the split session layout only while every live node can
+		// read it.
+		n.Sessions.GateSplit(c.Members)
+	}
+
 	if n.Retained == nil {
 		n.Retained = cluster.NewRetained(c.Conn, c.Config)
 	}

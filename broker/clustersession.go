@@ -1781,6 +1781,10 @@ func (n *clusterNode) persist(ctx context.Context, s *session, ttl time.Duration
 	s.mu.Lock()
 	s.savedGen = gen
 	s.savedCursor = rec.Cursor
+	// The layout the write stored (cluster's split gate can change it from
+	// one write to the next), so the next UpdateState knows whether the
+	// key is split.
+	s.base.StateRev = rec.StateRev
 	s.mu.Unlock()
 
 	return nil

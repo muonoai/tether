@@ -147,8 +147,13 @@ type Sessions struct {
 
 	keys keyedMutex
 
-	// split is Config.SplitSessions: write the split layout.
+	// split is Config.SplitSessions: write the split layout while the gate
+	// allows it (splitNow).
 	split bool
+
+	// gate is the Members whose allRead the split layout waits for, nil for
+	// none (GateSplit).
+	gate atomic.Pointer[Members]
 
 	wmu      sync.Mutex
 	watchers []*ownedWatch
@@ -185,6 +190,27 @@ type sessionHandles struct {
 // bucket must exist: call Provision first.
 func NewSessions(c *Conn, cfg Config) *Sessions {
 	return &Sessions{c: c, bucket: cfg.SessionsBucket(), split: cfg.SplitSessions}
+}
+
+// GateSplit makes the split layout (Config.SplitSessions) wait for m: a
+// write goes out split only while m is running, not fenced, and every peer
+// it has not declared dead says in its heartbeat that it reads the split
+// layout. Otherwise it goes out whole, which every release reads. The broker
+// calls it with the cell's Members. Without a gate the split layout follows
+// Config.SplitSessions alone. Each write decides once, as it starts.
+func (s *Sessions) GateSplit(m *Members) {
+	s.gate.Store(m)
+}
+
+// splitNow is whether a write that starts now goes out in the split layout.
+func (s *Sessions) splitNow() bool {
+	if !s.split {
+		return false
+	}
+
+	m := s.gate.Load()
+
+	return m == nil || m.allRead()
 }
 
 func (s *Sessions) handles(ctx context.Context) (*sessionHandles, error) {
@@ -530,7 +556,9 @@ func (s *Sessions) AcquireWith(ctx context.Context, tenant, clientID, nodeID str
 			return nil, nil, 0, firstErr
 		}
 
-		next, newRev, werr := s.takeOver(ctx, h, key, nodeID, cur, build)
+		split := s.splitNow()
+
+		next, newRev, werr := s.takeOver(ctx, h, key, nodeID, cur, split, build)
 		if werr == nil {
 			if cur.state != stateLive {
 				return next, nil, newRev, nil
@@ -540,7 +568,7 @@ func (s *Sessions) AcquireWith(ctx context.Context, tenant, clientID, nodeID str
 
 			switch {
 			case cur.rec.StateRev == 0:
-			case !s.split:
+			case !split:
 				next, prev, newRev = s.finalWhole(ctx, h, key, nodeID, cur, st, next, newRev, build)
 			case next.StateRev == cur.rec.StateRev:
 				next, prev = s.finalState(ctx, h, key, nodeID, cur, st, next, build)
@@ -587,12 +615,12 @@ func built(build func(*SessionRecord) *SessionRecord, prev *SessionRecord, nodeI
 // and past the state key's own Rev, read first, when the key has no message
 // at all: a state key can outlive its record and that record's marker when a
 // purge of it failed.
-func (s *Sessions) takeOver(ctx context.Context, h *sessionHandles, key, nodeID string, cur sessionRead,
+func (s *Sessions) takeOver(ctx context.Context, h *sessionHandles, key, nodeID string, cur sessionRead, split bool,
 	build func(*SessionRecord) *SessionRecord,
 ) (*SessionRecord, uint64, error) {
 	next := built(build, cur.rec, nodeID)
 
-	if !s.split {
+	if !split {
 		next.StateRev = 0
 
 		rev, err := s.write(ctx, h, key, next, cur.rev, 0)
@@ -708,6 +736,13 @@ func (s *Sessions) finalWhole(ctx context.Context, h *sessionHandles, key, nodeI
 // and returns the new revision. Losing returns an error wrapping ErrLostCAS.
 // The write carries no expiry: it clears any expiry an earlier Expire set.
 // In the split layout it writes the state key too, state first.
+//
+// Update, UpdateState and Expire set rec.StateRev, when they succeed, to the
+// layout they stored: 0 for whole, above 0 for split. The gate (GateSplit)
+// can change the layout from one write to the next, so pass the record back
+// with that StateRev on the session's next write: UpdateState writes only the
+// state key when it says split, and a state key under a whole record is
+// never read.
 func (s *Sessions) Update(ctx context.Context, tenant, clientID string, rev uint64, rec *SessionRecord) (uint64, error) {
 	return s.cas(ctx, "update session", tenant, clientID, rev, rec, 0, false)
 }
@@ -719,6 +754,7 @@ func (s *Sessions) Update(ctx context.Context, tenant, clientID string, rev uint
 // does not move, so the owned-sessions watch of every node skips it. A fence
 // that fails returns an error wrapping ErrLostCAS, as a lost Update does. In
 // the whole layout, or for a record still in it (StateRev 0), it is Update.
+// See Update for the StateRev it sets.
 //
 // The caller vouches that rec's other fields are what the key holds at rev,
 // and that the key at rev carries no expiry: UpdateState leaves an expiry an
@@ -739,7 +775,8 @@ func (s *Sessions) Expire(ctx context.Context, tenant, clientID string, rev uint
 	return s.cas(ctx, "expire session", tenant, clientID, rev, rec, ttl, false)
 }
 
-// cas writes rec in this node's layout as a compare-and-set from rev.
+// cas writes rec as a compare-and-set from rev, in the layout splitNow
+// picks as it starts, and sets rec.StateRev to that layout when it succeeds.
 // stateOnly writes only the state of a split record (UpdateState).
 func (s *Sessions) cas(ctx context.Context, op, tenant, clientID string, rev uint64, rec *SessionRecord, ttl time.Duration,
 	stateOnly bool,
@@ -769,18 +806,24 @@ func (s *Sessions) cas(ctx context.Context, op, tenant, clientID string, rev uin
 
 	var newRev uint64
 
+	stateRev := rec.StateRev
+
 	switch {
-	case !s.split:
+	case !s.splitNow():
 		newRev, err = s.writeWhole(ctx, h, key, rec, rev, ttl)
+		stateRev = 0
 	case stateOnly && rec.StateRev > 0:
 		newRev, err = rev, s.putState(ctx, h, key, stateOf(rec), rev, 0)
 	default:
 		newRev, err = s.writeSplit(ctx, h, key, rec, rev, ttl)
+		stateRev = rev
 	}
 
 	if err != nil {
 		return 0, s.wrapErr(op, err)
 	}
+
+	rec.StateRev = stateRev
 
 	return newRev, nil
 }
