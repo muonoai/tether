@@ -37,7 +37,7 @@ After admission, every caller is either an operator or a tenant user (`caller.go
 ## Shapes
 
     Tenant      {id, appId, externalId, name, enabled, limits: Limits, createdAt, updatedAt}
-    Limits      {maxConnections, messagesPerSecond, burst, maxSessionExpirySeconds, maxSessions}   (all numbers, 0 = default or unlimited)
+    Limits      {maxConnections, messagesPerSecond, burst, maxSessionExpirySeconds, maxSessions, claimThreshold}   (all numbers, 0 = default or unlimited; claimThreshold in bytes, 0 = the broker's claim-check threshold)
     Device      {id, tenantId, name, keyId, clientId?, roles: string[], metadata?, createdAt, updatedAt}
     Credentials {device: Device, username, password}                                   (username = keysmith key ID, password = the raw key)
     Client      {clientId, username?, deviceId?, remote?, connected, protocolVersion (4|5),

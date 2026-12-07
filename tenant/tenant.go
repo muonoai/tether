@@ -46,6 +46,14 @@ type Limits struct {
 	// is refused (0x97, 3.1.1: server unavailable); a client coming back to
 	// its own session is not. Zero means unlimited.
 	MaxSessions int `json:"max_sessions,omitempty"`
+
+	// ClaimThreshold is the payload size in bytes above which the tenant's
+	// QoS 1 and 2 messages and retained messages are claim-checked: in a
+	// cell whose broker has a claim store, the payload goes to object
+	// storage and the cell's log and retained bucket carry a reference.
+	// Zero means the broker's threshold (512 KiB by default). A change
+	// reaches each node with the tenant's next update or CONNECT there.
+	ClaimThreshold int `json:"claim_threshold,omitempty"`
 }
 
 // Tenant is one isolated customer of the broker. The (AppID, ExternalID) pair
@@ -68,7 +76,8 @@ type Tenant struct {
 // tether.ErrInvalidInput.
 func (l Limits) Validate() error {
 	switch {
-	case l.MaxConnections < 0, l.MessagesPerSecond < 0, l.Burst < 0, l.MaxSessionExpiry < 0, l.MaxSessions < 0:
+	case l.MaxConnections < 0, l.MessagesPerSecond < 0, l.Burst < 0, l.MaxSessionExpiry < 0, l.MaxSessions < 0,
+		l.ClaimThreshold < 0:
 		return errors.New("limits must not be negative")
 	case l.MaxSessionExpiry > 0 && l.MaxSessionExpiry < time.Second:
 		return errors.New("max_session_expiry must be zero or at least one second")
