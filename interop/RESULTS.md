@@ -118,9 +118,11 @@ Commit `09728ce`. MQTT 3.1.1 only lets a client send DISCONNECT, and it has no f
 
 The broker logs show it too. A refused 3.1.1 publish used to log two `not authorized` WARNs from mochi, and now it logs nothing above Debug.
 
-## Still open
+## Fixed after the run
 
-A 3.1.1 client whose session is taken over on a single node still gets DISCONNECT 0x8E. That one is mochi's: `inheritClientSession` (`server.go:564`) calls `DisconnectClient` on the old connection whatever its version, before any Tether hook runs. The suite doesn't test a takeover, so it doesn't show up here. When a cell node gives up a session that another node took over, it ends the connection through `disconnect`, which is fine. A same-node takeover in a cell still goes through mochi's `inheritClientSession`, so it likely has the same problem, but we haven't checked.
+A 3.1.1 client whose session was taken over got DISCONNECT 0x8E, on a single node and in a cell. That one was mochi's: `inheritClientSession` (`server.go:564`) calls `DisconnectClient` on the old connection whatever its version, before any Tether hook runs. The suite doesn't test a takeover, so it never showed up in the scores, and this run's numbers stand. A same-node takeover in a cell went through the same mochi code, and the new test failed there too before the fix.
+
+`OnPacketEncode` now turns any DISCONNECT bound for a 3.1.1 client into a packet type mochi can't encode (`unsendable`, `broker/hook.go`), so the write fails and nothing reaches the wire. `DisconnectClient` stops the client straight after with the code it was given, so the connection still closes and the audit still records 0x8E. That also covers mochi's other two DISCONNECTs, a publish over the receive maximum and a listener closing. `TestTakeoverDisconnect` (`broker/wire_test.go`) checks both modes: the old 3.1.1 connection closes without a byte, a 5.0 one still gets DISCONNECT 0x8E, and both takeovers are audited.
 
 ### Not gaps, but worth a decision
 

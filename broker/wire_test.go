@@ -194,3 +194,37 @@ func TestRefusedPublish311ClosesSilently(t *testing.T) {
 		assert.Equal(t, "no/2", evs[1].Meta[audit.MetaTopic])
 	})
 }
+
+// A session takeover closes the old 3.1.1 connection without a byte, since
+// 3.1.1 has no server DISCONNECT, where a 5.0 one still gets DISCONNECT 0x8E.
+// Either way the takeover and the old connection's end, with reason 0x8E,
+// are audited, and the new connection carries on.
+func TestTakeoverDisconnect(t *testing.T) {
+	wireModes(t, acl.Rules{Publish: []string{"#"}, Subscribe: []string{"#"}}, func(t *testing.T, addr string, spy *auditSpy) {
+		old, code := rawConnect311(t, addr, "same311")
+		require.Equal(t, byte(0), code)
+
+		cur, code := rawConnect311(t, addr, "same311")
+		require.Equal(t, byte(0), code)
+
+		requireClosedSilently(t, old)
+
+		_, err := cur.Write([]byte{0xc0, 0x00}) // PINGREQ
+		require.NoError(t, err)
+		assert.Equal(t, []byte{0xd0, 0x00}, readFrame(t, cur), "PINGRESP on the new connection")
+
+		old5 := rawConnect5(t, addr, "same5", "u1")
+		rawConnect5(t, addr, "same5", "u1")
+
+		frame := readFrame(t, old5)
+		require.GreaterOrEqual(t, len(frame), 3)
+		assert.Equal(t, byte(0xe0), frame[0], "DISCONNECT")
+		assert.Equal(t, byte(packets.DisconnectSessionTakenOver), frame[2], "reason 0x8E")
+
+		spy.await(t, audit.ActionTakeover, 2)
+
+		for _, ev := range spy.await(t, audit.ActionDisconnect, 2) {
+			assert.Equal(t, 0x8e, ev.Meta["reason_code"], ev.ClientID)
+		}
+	})
+}

@@ -676,7 +676,8 @@ func (h *hook) reject(cl *mqtt.Client, pk packets.Packet, code packets.Code) (pa
 // client receives and counts it as a message out for the receiver's tenant,
 // and gives a refused CONNECT the CONNACK reason OnConnectAuthenticate chose
 // (mochi always sends bad username or password). It also keeps the user
-// properties on a PUBLISH for a client that asked for no problem information.
+// properties on a PUBLISH for a client that asked for no problem information,
+// and keeps mochi's DISCONNECT off the wire for a 3.1.1 client (unsendable).
 //
 // The success CONNACK of a connection that inherited a session is the one
 // point between mochi's session takeover and its resend of the session's
@@ -816,9 +817,30 @@ func (h *hook) OnPacketEncode(cl *mqtt.Client, pk packets.Packet) packets.Packet
 		pk.Mods.DisallowProblemInfo = false
 
 		return pk
+	case packets.Disconnect:
+		if cl.Properties.ProtocolVersion < 5 {
+			return unsendable(pk)
+		}
+
+		return pk
 	default:
 		return pk
 	}
+}
+
+// unsendable turns a DISCONNECT for a 3.1.1 client into a packet mochi has no
+// encoder for, so its write fails and nothing reaches the wire. MQTT 3.1.1
+// has no server DISCONNECT, and a strict client treats one as a protocol
+// error, but mochi's DisconnectClient sends one whatever the version: on a
+// session takeover (0x8E), on a QoS 1 or 2 publish over the receive maximum
+// and when a listener closes. DisconnectClient stops the client right after
+// the failed write with the code it was given, so the connection still
+// closes and the disconnect is audited with that code. Tether's own
+// disconnects never get here (disconnect stops a 3.1.1 client directly).
+func unsendable(pk packets.Packet) packets.Packet {
+	pk.FixedHeader.Type = packets.Reserved
+
+	return pk
 }
 
 // withhold fails closed on an outbound PUBLISH whose topic is not in the
