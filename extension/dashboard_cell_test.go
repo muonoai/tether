@@ -125,4 +125,13 @@ func TestDashboardReadsTheWholeCell(t *testing.T) {
 	quota := query("quotas.get", map[string]any{"tenantId": tid})
 	assert.Equal(t, "n1", quota["nodeId"])
 	assert.Equal(t, float64(0), quota["sessions"], "sessions are counted per node, and A holds none")
+
+	// A 3.1.1 device of the tenant that lands on A, which is reserved for
+	// another, is served there and counted a stray.
+	assert.Equal(t, "0", metricValue(t, a.app, extension.MetricPinStrays))
+
+	_, err := a.connect(a.device(tid, "sensor"), "dev-a")
+	require.NoError(t, err)
+	assert.Equal(t, "1", metricValue(t, a.app, extension.MetricPinStrays))
+	assert.Equal(t, "0", metricValue(t, a.app, extension.MetricPinRedirects))
 }

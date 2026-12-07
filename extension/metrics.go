@@ -72,6 +72,22 @@ const (
 	// MetricReplayMessages counts messages replayed from the log to
 	// sessions that came back, or moved here, behind the tenant's reader.
 	MetricReplayMessages = "tether_replay_messages_total"
+
+	// MetricPinRedirects counts CONNECTs refused with 0x9C (use another
+	// server) and the address of another node, because their tenant is
+	// placed there (cluster.pinned_tenants).
+	MetricPinRedirects = "tether_pin_redirects_total"
+
+	// MetricPinStrays counts clients served on a node their tenant is not
+	// placed on: 3.1.1 clients, which have no redirect, and any client when
+	// no node it belongs on sets cluster.advertise. Each costs the node a
+	// reader of its tenant's log, so a steady rate means the load balancer
+	// is not routing by tenant.
+	MetricPinStrays = "tether_pin_strays_total"
+
+	// MetricPinMoves counts connections a node moved to the node their
+	// tenant is placed on with DISCONNECT 0x9C, at most 100 a second.
+	MetricPinMoves = "tether_pin_moves_total"
 )
 
 // logAppendBuckets are the bounds of MetricLogAppendSeconds, in seconds: a
@@ -116,6 +132,8 @@ type cellMetrics struct {
 	appends  forge.Histogram
 	casLost  forge.Counter
 	replayed forge.Counter
+
+	pinRedirects, pinStrays, pinMoves forge.Counter
 }
 
 var _ broker.ClusterMetrics = (*cellMetrics)(nil)
@@ -127,6 +145,9 @@ func newCellMetrics(m forge.Metrics) *cellMetrics {
 		appends:       forge.HistogramVec(m, MetricLogAppendSeconds, forge.HistogramOpts{Buckets: logAppendBuckets}).With(),
 		casLost:       m.Counter(MetricCASLost),
 		replayed:      m.Counter(MetricReplayMessages),
+		pinRedirects:  m.Counter(MetricPinRedirects),
+		pinStrays:     m.Counter(MetricPinStrays),
+		pinMoves:      m.Counter(MetricPinMoves),
 	}
 }
 
@@ -141,3 +162,6 @@ func (c *cellMetrics) ClusterFenced(fenced bool) {
 func (c *cellMetrics) LogAppended(d time.Duration) { c.appends.Observe(d.Seconds()) }
 func (c *cellMetrics) CASLost()                    { c.casLost.Inc() }
 func (c *cellMetrics) ReplayMessage()              { c.replayed.Inc() }
+func (c *cellMetrics) PinRedirect()                { c.pinRedirects.Inc() }
+func (c *cellMetrics) PinStray()                   { c.pinStrays.Inc() }
+func (c *cellMetrics) PinMove()                    { c.pinMoves.Inc() }
