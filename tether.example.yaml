@@ -162,6 +162,14 @@ tether:
   #                         # ownership key; every node reads both layouts, and sessions
   #                         # are written whole while a live node runs an older release.
   #                         # Once it is on, do not go back to such a release
+  #
+  #   # Large-tenant pinning. A node that lists tenants serves only them while
+  #   # any node of their set is up; the other tenants go to the nodes that
+  #   # list none. Route each tenant's hostname to its nodes at the load
+  #   # balancer; a 5.0 client that lands on the wrong node is sent on with
+  #   # CONNACK 0x9C and the advertised address of a right one.
+  #   pinned_tenants: []   # Tether tenant IDs (ttnt_...)
+  #   advertise: ""        # host:port clients reach this node at directly
 
   # Send each tenant's usage to Ledger, under the tenant's app_id and
   # external_id. Turning it on makes the binary run Ledger on the database

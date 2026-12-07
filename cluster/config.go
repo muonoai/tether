@@ -9,6 +9,8 @@ import (
 	"net"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 )
 
 // Modes for Config.Mode.
@@ -115,7 +117,29 @@ type Config struct {
 	// split stay split until they are written again, so do not go back to
 	// such a release once it is on.
 	SplitSessions bool `yaml:"split_sessions" json:"split_sessions"`
+	// PinnedTenants reserves this node for the tenants it lists, by Tether
+	// tenant ID: a large tenant gets a set of nodes of its own, the nodes
+	// that list it. Its clients belong on that set, so only those nodes run
+	// its QoS 1 and 2 log readers, and the clients of every other tenant
+	// belong on the nodes that list no tenant. A node announces the list in
+	// its heartbeat, so the set is always the live nodes that list the
+	// tenant: one that dies leaves it, and a set with no live node left
+	// gives the tenant the whole cell. See Node and Home. Each ID is 1 to 64
+	// bytes of [-_a-zA-Z0-9], listed once.
+	PinnedTenants []string `yaml:"pinned_tenants" json:"pinned_tenants"`
+	// Advertise is the address a client reaches this node at directly, past
+	// the load balancer, such as "n1.mqtt.example.com:8883". Another node
+	// that gets a 5.0 client which belongs here refuses it with CONNACK 0x9C
+	// (use another server) and this as the Server Reference, and moves its
+	// 5.0 clients that belong here the same way with a DISCONNECT. Empty: no
+	// client is sent here, and a client that belongs here and lands
+	// elsewhere is served where it landed. At most 512 bytes with no
+	// whitespace or control characters.
+	Advertise string `yaml:"advertise" json:"advertise"`
 }
+
+// maxAdvertise is the longest Config.Advertise.
+const maxAdvertise = 512
 
 // EmbeddedConfig configures the nats-server that embedded mode runs.
 type EmbeddedConfig struct {
@@ -220,6 +244,14 @@ func (c Config) Validate() error {
 			c.LoadInterval, c.Lease/loadReportLifetimes)
 	}
 
+	if err := checkPins(c.PinnedTenants); err != nil {
+		return err
+	}
+
+	if err := checkAdvertise(c.Advertise); err != nil {
+		return err
+	}
+
 	if c.LogMaxAge < 0 {
 		return fmt.Errorf("cluster: log_max_age %s must not be negative", c.LogMaxAge)
 	}
@@ -321,6 +353,51 @@ func checkNodeID(id string) error {
 		if !tokenByte(id[i]) {
 			return fmt.Errorf("cluster: node_id %q may only hold letters, digits, '-' and '_'", id)
 		}
+	}
+
+	return nil
+}
+
+// checkPins checks Config.PinnedTenants: each a token of 1 to 64 bytes,
+// listed once.
+func checkPins(ids []string) error {
+	seen := make(map[string]struct{}, len(ids))
+
+	for _, id := range ids {
+		if id == "" || len(id) > 64 {
+			return fmt.Errorf("cluster: pinned_tenants entry %q must be 1 to 64 bytes", id)
+		}
+
+		for i := range len(id) {
+			if !tokenByte(id[i]) {
+				return fmt.Errorf("cluster: pinned_tenants entry %q may only hold letters, digits, '-' and '_'", id)
+			}
+		}
+
+		if _, dup := seen[id]; dup {
+			return fmt.Errorf("cluster: pinned_tenants lists %q twice", id)
+		}
+
+		seen[id] = struct{}{}
+	}
+
+	return nil
+}
+
+// checkAdvertise checks Config.Advertise: empty, or at most maxAdvertise
+// bytes of valid UTF-8 with no whitespace or control characters, since it
+// goes out as an MQTT 5 Server Reference.
+func checkAdvertise(addr string) error {
+	if addr == "" {
+		return nil
+	}
+
+	if len(addr) > maxAdvertise {
+		return fmt.Errorf("cluster: advertise is %d bytes, the limit is %d", len(addr), maxAdvertise)
+	}
+
+	if !utf8.ValidString(addr) || strings.IndexFunc(addr, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) >= 0 {
+		return fmt.Errorf("cluster: advertise %q must be valid UTF-8 with no whitespace or control characters", addr)
 	}
 
 	return nil

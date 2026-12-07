@@ -128,6 +128,14 @@ func (h *hook) OnConnectAuthenticate(cl *mqtt.Client, pk packets.Packet) bool {
 	tenantID := ident.Tenant.ID.String()
 	log = log.With(slog.String("tenant", tenantID))
 
+	// A tenant placed on other nodes of the cell (clusterpin.go): a 5.0
+	// client is sent there before anything is loaded for it here.
+	if h.b.cluster != nil {
+		if ref := h.b.placeConnect(cl, tenantID, log); ref != "" {
+			return h.redirect(cl, log, ref)
+		}
+	}
+
 	if !h.entitled(ctx, cl, tenantID, log) {
 		return false
 	}
@@ -440,7 +448,7 @@ func (h *hook) refuse(cl *mqtt.Client, log *slog.Logger, code packets.Code, msg 
 // for a refusal that shares its code with another (0x97 for a tenant that is
 // not entitled and for one at its connection limit).
 func (h *hook) refuseAs(cl *mqtt.Client, log *slog.Logger, code packets.Code, reason, msg string, err error) bool {
-	h.b.state.refuse(cl, code)
+	h.b.state.refuse(cl, code, "")
 	h.b.deps.Metrics.AuthFailure(reason)
 	h.auditRefusal(cl, code, reason, msg)
 	log.Info("tether: connection refused", slog.String("reason", msg), slog.Int("code", int(code.Code)), slog.Any("error", err))
@@ -705,7 +713,7 @@ func (h *hook) reject(cl *mqtt.Client, pk packets.Packet, code packets.Code) (pa
 func (h *hook) OnPacketEncode(cl *mqtt.Client, pk packets.Packet) packets.Packet {
 	switch pk.FixedHeader.Type {
 	case packets.Connack:
-		code, ok := h.b.state.takeRefusal(cl)
+		rf, ok := h.b.state.takeRefusal(cl)
 		if !ok {
 			// A cell node may have lowered its Maximum Packet Size to fit
 			// NATS (fitPacketSize), and mochi v2.7.9 never advertises the
@@ -769,10 +777,11 @@ func (h *hook) OnPacketEncode(cl *mqtt.Client, pk packets.Packet) packets.Packet
 		}
 
 		if cl.Properties.ProtocolVersion < 5 {
-			pk.ReasonCode = v3ConnackCode(code)
+			pk.ReasonCode = v3ConnackCode(rf.code)
 		} else {
-			pk.ReasonCode = code.Code
-			pk.Properties.ReasonString = code.Reason
+			pk.ReasonCode = rf.code.Code
+			pk.Properties.ReasonString = rf.code.Reason
+			pk.Properties.ServerReference = rf.serverRef
 		}
 
 		return pk
@@ -838,6 +847,16 @@ func (h *hook) OnPacketEncode(cl *mqtt.Client, pk packets.Packet) packets.Packet
 	case packets.Disconnect:
 		if cl.Properties.ProtocolVersion < 5 {
 			return unsendable(pk)
+		}
+
+		// A node moving a client to the node it belongs on (clusterpin.go)
+		// names that node.
+		if pk.ReasonCode == packets.ErrUseAnotherServer.Code {
+			if st := h.b.state.get(cl); st != nil {
+				if ref := st.movedTo.Load(); ref != nil {
+					pk.Properties.ServerReference = *ref
+				}
+			}
 		}
 
 		return pk

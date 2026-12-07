@@ -165,6 +165,12 @@ type clusterNode struct {
 	// earlier write and went again on its revision (persist).
 	ownWrites atomic.Uint64
 
+	// pinRedirects counts CONNECTs refused with 0x9C because their tenant
+	// is placed on other nodes, pinStrays the clients served here although
+	// it is (3.1.1, or no home advertises an address), and pinMoves the
+	// connections moved away with DISCONNECT 0x9C (clusterpin.go).
+	pinRedirects, pinStrays, pinMoves atomic.Uint64
+
 	// handoverLost counts log deliveries a same-node handover lost to the
 	// old connection and gave back to the replay (recoverHandover).
 	handoverLost atomic.Uint64

@@ -61,6 +61,18 @@ func startLiveCell(t *testing.T, nodes int) *liveCell {
 func startLiveCellWith(t *testing.T, nodes, proxied int, before func(*Broker)) *liveCell {
 	t.Helper()
 
+	return startLiveCellTweaked(t, nodes, proxied, nil, before)
+}
+
+// startLiveCellTweaked is startLiveCellWith where tweak, when not nil, may
+// change node i's broker and cluster config before the node connects (its
+// Members gets the cluster config as tweak leaves it). The cell's tenants
+// exist when tweak runs.
+func startLiveCellTweaked(t *testing.T, nodes, proxied int, tweak func(c *liveCell, i int, cfg *Config, ccfg *cluster.Config),
+	before func(*Broker),
+) *liveCell {
+	t.Helper()
+
 	t1, t2 := newTenant(tenant.Limits{}), newTenant(tenant.Limits{})
 	all := acl.Rules{Publish: []string{"#", "$app/#"}, Subscribe: []string{"#", "$app/#"}}
 	ids := map[string]*auth.Identity{"u1": ident(t1, "u1"), "u2": ident(t2, "u2")}
@@ -110,6 +122,11 @@ func startLiveCellWith(t *testing.T, nodes, proxied int, before func(*Broker)) *
 		ccfg.Lease = liveLease
 		ccfg.LoadInterval = liveLease / 3 // Validate: at most Lease/3.
 		ccfg.SplitSessions = splitSessionsUnderTest(i)
+
+		cfg := cfg
+		if tweak != nil {
+			tweak(c, i, &cfg, &ccfg)
+		}
 
 		if i < proxied {
 			p, err := chaos.NewProxy(strings.TrimPrefix(ccfg.URLs[0], "nats://"))
