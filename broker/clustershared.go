@@ -2,6 +2,7 @@ package broker
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -52,6 +53,9 @@ var (
 	// errShareLost: the member's session ended, or its connection, before
 	// it was through with the message.
 	errShareLost = errors.New("tether/broker: shared delivery lost with its session")
+	// errShareClaim: the message's claim-checked payload could not be
+	// fetched. Busy, so the group redelivers it later.
+	errShareClaim = fmt.Errorf("tether/broker: shared delivery: payload not fetched: %w", cluster.ErrMemberBusy)
 )
 
 // shareMember is one session's membership of one shared group on this node.
@@ -403,6 +407,28 @@ func (b *Broker) deliverShared(nsID, nsFilter string, m cluster.LogMessage, done
 		}
 
 		pk.Expiry = exp.Unix()
+	}
+
+	if !m.Claim.IsZero() {
+		// Fetched for the member that takes it. A failure leaves the
+		// message with the group: busy, so it is given back and
+		// redelivered after a short delay, here or on another node.
+		err := n.resolveClaim(context.Background(), &m)
+
+		switch {
+		case errors.Is(err, errClaimForeign):
+			n.log.Warn("tether: shared message dropped, its claim names another tenant", slog.String("tenant", m.Tenant),
+				slog.Uint64("seq", m.Seq), slog.Any("error", err))
+
+			return errShareRefused
+		case err != nil:
+			n.log.Warn("tether: claim-checked payload of a shared message not fetched, redelivering it later",
+				slog.String("client", nsID), slog.Uint64("seq", m.Seq), slog.Any("error", err))
+
+			return errShareClaim
+		}
+
+		pk.Payload = m.Payload
 	}
 
 	return n.enqueueShare(nsID, nsFilter, s, cl, pk, m.Seq, done)

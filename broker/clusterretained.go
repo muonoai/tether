@@ -158,7 +158,12 @@ type retainedCache struct {
 	mu      sync.Mutex
 	view    map[string]packets.Packet // namespaced topic: what the watch last applied
 	stopped bool
-	watch   *cluster.RetainedWatch // nil until the load finished
+
+	// claimWait holds, per namespaced topic, the revision of a claim-checked
+	// report whose payload could not be fetched yet: a retry goroutine
+	// applies it once fetched, unless a later report came (retryClaimed).
+	claimWait map[string]uint64
+	watch     *cluster.RetainedWatch // nil until the load finished
 
 	// syncMu guards the catch-ups of SUBSCRIBEs (syncCache): pending is the
 	// batch that has not read its leader mark yet, running whether a
@@ -271,7 +276,8 @@ func (n *clusterNode) loadRetained(ctx context.Context, c *retainedCache) {
 // applyWatched applies one report of c's watch to mochi's store. The report
 // came off NATS, so it is checked like a routed message: a name that is not
 // a valid topic of at most 1024 bytes, or is under $SYS in any casing, is
-// dropped and logged.
+// dropped and logged. A claim-checked message is applied with its payload,
+// fetched first (fetchRetained).
 func (n *clusterNode) applyWatched(c *retainedCache, name string, msg *cluster.LogMessage, deleted bool) {
 	if topic.Valid(name, false, subject.MaxTopicBytes) != nil || hasSysPrefix(name) || !deleted && msg.QoS > 2 {
 		n.log.Warn("tether: retained message dropped, not a tenant topic", slog.String("tenant", c.tenant), slog.String("topic", name))
@@ -285,12 +291,23 @@ func (n *clusterNode) applyWatched(c *retainedCache, name string, msg *cluster.L
 
 	ns := topic.Namespace(c.tenant, name)
 
+	if !deleted && !msg.Claim.IsZero() {
+		resolved, ok := n.fetchRetained(c, ns, msg)
+		if !ok {
+			return
+		}
+
+		msg = resolved
+	}
+
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
 	if c.stopped {
 		return
 	}
+
+	delete(c.claimWait, ns)
 
 	if deleted {
 		delete(c.view, ns)
@@ -528,6 +545,11 @@ type retainWrite struct {
 	// cancelled makes the writer skip a write that has not started.
 	done      chan error
 	cancelled atomic.Bool
+
+	// claim names the object holding the payload once putRetained stored
+	// it there, so a retried write does not store it again. The shard's
+	// writer is its only user.
+	claim cluster.Claim
 }
 
 // report hands the outcome to a waiting caller, if any.
@@ -618,7 +640,8 @@ func (n *clusterNode) repairRetained(w *retainWrite) {
 
 // putRetained writes w to the cell's store: a Put that expires with the
 // message (retainedTTL), or a Delete for an empty payload or a message that
-// has expired already.
+// has expired already. A payload over the tenant's claim threshold goes to
+// the claim store, and the Put carries its claim.
 func (n *clusterNode) putRetained(ctx context.Context, w *retainWrite) error {
 	// Ruling R13: the cell keys retained messages by topic, which it caps.
 	if err := subject.CheckTopic(w.msg.Topic); err != nil {
@@ -630,7 +653,25 @@ func (n *clusterNode) putRetained(ctx context.Context, w *retainWrite) error {
 		return n.Retained.Delete(ctx, w.tenant, w.msg.Topic)
 	}
 
-	return n.Retained.Put(ctx, w.tenant, w.msg.Topic, w.msg, ttl)
+	msg := w.msg
+
+	if n.shouldClaim(w.tenant, len(msg.Payload)) {
+		// Over the tenant's threshold: the bucket keeps a claim on an
+		// object of the retained kind, which lives as long as a retained
+		// value names it (claim.go).
+		if w.claim.IsZero() {
+			c, _, err := n.storeClaim(ctx, claimRetPrefix, w.tenant, msg.Payload)
+			if err != nil {
+				return err
+			}
+
+			w.claim = c
+		}
+
+		msg.Payload, msg.Claim = nil, w.claim
+	}
+
+	return n.Retained.Put(ctx, w.tenant, w.msg.Topic, msg, ttl)
 }
 
 // storeRetained applies w to this node's cache and has its topic's shard
@@ -948,7 +989,7 @@ func (b *Broker) clusterRetained(tenantID, filter string) ([]RetainedInfo, bool)
 			continue
 		}
 
-		out = append(out, RetainedInfo{Topic: m.Topic, Size: len(m.Payload), QoS: m.QoS})
+		out = append(out, RetainedInfo{Topic: m.Topic, Size: payloadSize(&m), QoS: m.QoS})
 	}
 
 	slices.SortFunc(out, func(x, y RetainedInfo) int { return strings.Compare(x.Topic, y.Topic) })

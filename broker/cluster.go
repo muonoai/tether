@@ -45,6 +45,11 @@ type Cluster struct {
 	// from it. Leave it nil and the broker makes one on Conn.
 	Log *cluster.Log
 
+	// Claims turns the claim-check on (claim.go): payloads over a tenant's
+	// threshold go to Claims.Store, and the log and the retained bucket
+	// carry a reference instead. Nil: every payload travels whole.
+	Claims *Claims
+
 	// Members tracks the cell's live nodes. When it is set, New registers
 	// the broker's fence, unfence and dead-peer callbacks on it
 	// (clusterlive.go); starting and stopping it is the caller's job, Start
@@ -235,6 +240,9 @@ type clusterNode struct {
 	// controlNode is the control bus side (clustercontrol.go).
 	controlNode
 
+	// claimNode is the claim-check (claim.go).
+	claimNode
+
 	// Test seams, set before Start: afterAcquire runs in a CONNECT right
 	// after its key is acquired, before the session is registered;
 	// loadHook runs first in loadSession and fails it with its error.
@@ -320,6 +328,10 @@ func newClusterNode(c *Cluster, log *slog.Logger, deliver func(tenantID, name st
 		reaper:         newReaper(),
 		retainedNode:   newRetainedNode(),
 		sharedNode:     newSharedNode(),
+	}
+
+	if err := n.initClaims(c.Claims); err != nil {
+		return nil, err
 	}
 
 	if n.Log == nil {

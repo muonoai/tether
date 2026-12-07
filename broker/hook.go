@@ -149,6 +149,7 @@ func (h *hook) OnConnectAuthenticate(cl *mqtt.Client, pk packets.Packet) bool {
 
 	if h.b.cluster != nil {
 		st.pipe = newPubPipe(h.b, h.server, cl, st)
+		h.b.cluster.noteTenant(ident.Tenant)
 	}
 
 	if !h.b.state.addUnlessDeleting(st, namespacedID(tenantID, cl.ID)) {
