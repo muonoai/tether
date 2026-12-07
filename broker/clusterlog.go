@@ -437,6 +437,13 @@ type pubItem struct {
 	// without sending: a retained publish the retained store cannot hold
 	// (cluster.Retained.Check).
 	refused error
+
+	// body is the payload of a claim-checked publish, whose msg carries no
+	// payload; claimAt is when msg.Claim's object was stored. The starter
+	// stores body before the first attempt, and again before an attempt
+	// more than claimRefresh after it (claim.go).
+	body    []byte
+	claimAt time.Time
 }
 
 func newPubPipe(b *Broker, srv *mqtt.Server, cl *mqtt.Client, st *clientState) *pubPipe {
@@ -721,6 +728,19 @@ func (p *pubPipe) start(it *pubItem) {
 	ctx, cancel := context.WithTimeout(p.ctx, n.appendAttempt)
 	defer cancel()
 
+	if it.body != nil && (it.msg.Claim.IsZero() || n.now().Sub(it.claimAt) > claimRefresh) {
+		// The payload goes to the claim store before the entry that names
+		// it goes to the log. A failure is retried like a failed append.
+		c, at, err := n.storeClaim(ctx, claimLogPrefix, p.st.tenantID, it.body)
+		if err != nil {
+			it.err = err
+
+			return
+		}
+
+		it.msg.Claim, it.claimAt = c, at
+	}
+
 	it.pend, it.err = n.Log.AppendAsync(ctx, it.msg, it.msgID)
 }
 
@@ -829,7 +849,7 @@ var errTooLargeCode = packets.Code{Code: packets.ErrImplementationSpecificError.
 // reports whether the pipe goes on.
 func (p *pubPipe) refuseTooLarge(it *pubItem) bool {
 	p.b.log.Warn("tether: publish too large for the cell, refused", slog.String("client", p.cl.ID),
-		slog.Int("payload_bytes", len(it.msg.Payload)), slog.Any("error", it.err))
+		slog.Int("payload_bytes", payloadSize(&it.msg)), slog.Any("error", it.err))
 
 	if p.cl.Properties.ProtocolVersion < 5 {
 		p.cl.Stop(packets.ErrPacketTooLarge)
@@ -1239,12 +1259,14 @@ func (b *Broker) commitPublish(cl *mqtt.Client, st *clientState, rel string, pk 
 		msgID = n.qos2MsgID(cl.ID, pk.PacketID, pk.FixedHeader.Dup, qos2Digest(rel, qos, pk.Payload))
 	}
 
+	payload := slices.Clone(pk.Payload)
+
 	it := &pubItem{
 		id: pk.PacketID, qos: qos, msgID: msgID,
 		msg: cluster.LogMessage{
 			Tenant:   st.tenantID,
 			Topic:    rel,
-			Payload:  slices.Clone(pk.Payload),
+			Payload:  payload,
 			QoS:      qos,
 			Retain:   pk.FixedHeader.Retain,
 			Props:    clusterProps(pk.Properties),
@@ -1254,14 +1276,22 @@ func (b *Broker) commitPublish(cl *mqtt.Client, st *clientState, rel string, pk 
 		started: make(chan struct{}),
 	}
 
+	if n.shouldClaim(st.tenantID, len(payload)) {
+		// Over the tenant's threshold: the payload goes to the claim store
+		// and the log entry names it (start).
+		it.body, it.msg.Payload = payload, nil
+	}
+
 	if pk.FixedHeader.Retain {
+		// A claim-checked message has no payload here, and its retained
+		// value carries a claim of its own (putRetained), so it fits.
 		if err := n.Retained.Check(it.msg); err != nil {
 			// The log could take it but the retained store could not: it
 			// is refused whole (start, refuseTooLarge), so a client is never
 			// told a message is retained when it is not.
 			it.refused = err
 		} else {
-			it.retained = n.newRetainWrite(st.tenantID, rel, it.msg.Payload, qos, it.msg.Props, st.rawID)
+			it.retained = n.newRetainWrite(st.tenantID, rel, payload, qos, it.msg.Props, st.rawID)
 		}
 	}
 
@@ -1291,15 +1321,27 @@ func (b *Broker) commitPublish(cl *mqtt.Client, st *clientState, rel string, pk 
 
 // appendHost appends a host publish (Publish, DevicePublish) at QoS 1 or 2
 // to the log and waits for the commit; every node, this one included,
-// delivers it from its reader. A retained one is then written to the cell's
+// delivers it from its reader. A payload over the tenant's claim threshold
+// goes to the claim store first. A retained one is then written to the cell's
 // retained store (clusterretained.go) under the same ctx; its error is
 // returned, though the message is in the log by then.
 func (b *Broker) appendHost(ctx context.Context, tenantID, name string, payload []byte, qos byte, retain bool) error {
 	n := b.cluster
 
-	_, _, err := n.Log.Append(ctx, cluster.LogMessage{
+	msg := cluster.LogMessage{
 		Tenant: tenantID, Topic: name, Payload: payload, QoS: qos, Retain: retain, Origin: n.Config.NodeID,
-	}, newMsgID())
+	}
+
+	if n.shouldClaim(tenantID, len(payload)) {
+		c, _, err := n.storeClaim(ctx, claimLogPrefix, tenantID, payload)
+		if err != nil {
+			return err
+		}
+
+		msg.Payload, msg.Claim = nil, c
+	}
+
+	_, _, err := n.Log.Append(ctx, msg, newMsgID())
 	if err != nil {
 		return err
 	}

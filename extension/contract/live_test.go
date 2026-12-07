@@ -151,7 +151,7 @@ func TestQuotasGet(t *testing.T) {
 		"nodeId":   "single",
 		"limits": map[string]any{
 			"maxConnections": float64(5), "messagesPerSecond": 2.5, "burst": float64(0),
-			"maxSessionExpirySeconds": float64(60), "maxSessions": float64(3),
+			"maxSessionExpirySeconds": float64(60), "maxSessions": float64(3), "claimThreshold": float64(0),
 		},
 		"burst":                float64(3),
 		"sessionExpirySeconds": float64(60),

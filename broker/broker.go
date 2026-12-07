@@ -315,6 +315,7 @@ func (b *Broker) Start(ctx context.Context) error {
 
 	if b.cluster != nil {
 		b.startReaderSweep()
+		b.cluster.startClaimSweep()
 
 		if b.cluster.Members != nil {
 			// Keys this node owns from before a restart under the same ID:
@@ -470,6 +471,7 @@ func (b *Broker) Stop(ctx context.Context) error {
 			b.cluster.detach()
 			b.closeReaders()
 			b.cluster.closeRetainedCaches()
+			b.cluster.stopClaimSweep()
 		}
 
 		err := shutdown(srv, ids)

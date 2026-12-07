@@ -90,6 +90,14 @@ type Config struct {
 	// WithTenantConfig sets the same thing.
 	TenantConfig tenantcfg.Config `json:"tenant_config" yaml:"tenant_config"`
 
+	// ClaimCheck keeps large payloads out of the cell: a QoS 1 or 2 payload
+	// or a retained one over the tenant's threshold (512 KiB by default)
+	// goes to trove, compressed and encrypted, and the log and the retained
+	// bucket carry a reference. Off while claim_check.enabled is false, the
+	// default. On, it needs the cluster and a trove (ErrTroveRequired). See
+	// ClaimCheckConfig for the keys. WithClaimCheck sets the same thing.
+	ClaimCheck ClaimCheckConfig `json:"claim_check" yaml:"claim_check"`
+
 	// RequireConfig makes Register fail when the app's config has no
 	// tether section.
 	RequireConfig bool `json:"-" yaml:"-"`
