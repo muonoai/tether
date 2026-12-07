@@ -44,10 +44,16 @@ func connectPersistent(t *testing.T, e *env, d device, clientID string) *client 
 // In a cell the dashboard asks any node and sees the cell: node A, with no
 // connection of its own, lists the subscription of a device on node B from
 // the session store, counts B's connection in the tenant's quota and lists B
-// among the nodes from B's load report.
+// among the nodes from B's load report, with each node's pins and address
+// from its heartbeat.
 func TestDashboardReadsTheWholeCell(t *testing.T) {
 	s := newCellStores(t)
 	cfgs := embeddedPair(t)
+
+	// A is reserved for a tenant the test never uses, so the device's tenant
+	// belongs on B, where it connects.
+	cfgs[0].PinnedTenants = []string{"ttnt_big"}
+	cfgs[1].Advertise = "n2.example:8883"
 	envs := startCell(t,
 		newCellApp(t, s, cfgs[0], extension.WithDashboardOperators()),
 		newCellApp(t, s, cfgs[1], extension.WithDashboardOperators()))
@@ -106,8 +112,15 @@ func TestDashboardReadsTheWholeCell(t *testing.T) {
 		n1, n2 := items[0].(map[string]any), items[1].(map[string]any)
 
 		return n1["nodeId"] == "n1" && n1["self"] == true && n1["connections"] == float64(0) &&
-			n2["nodeId"] == "n2" && n2["self"] == false && n2["connections"] == float64(1)
+			n2["nodeId"] == "n2" && n2["self"] == false && n2["connections"] == float64(1) &&
+			n2["advertise"] == "n2.example:8883"
 	}, within, 50*time.Millisecond)
+
+	nodes := query("nodes.list", map[string]any{})["items"].([]any)
+	n1, n2 := nodes[0].(map[string]any), nodes[1].(map[string]any)
+	assert.Equal(t, []any{"ttnt_big"}, n1["pinnedTenants"])
+	assert.Equal(t, "", n1["advertise"])
+	assert.Equal(t, []any{}, n2["pinnedTenants"])
 
 	quota := query("quotas.get", map[string]any{"tenantId": tid})
 	assert.Equal(t, "n1", quota["nodeId"])

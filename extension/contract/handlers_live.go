@@ -204,6 +204,8 @@ func nodeList(s *api.Services, nodes []broker.NodeUsage) NodeList {
 			BytesOut:          n.Totals.BytesOut,
 			ConnectionSeconds: int64(n.Totals.ConnectionTime / time.Second),
 			Rates:             fromRates(n.Rates),
+			PinnedTenants:     strs(n.PinnedTenants),
+			Advertise:         n.Advertise,
 		})
 	}
 

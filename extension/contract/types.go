@@ -181,6 +181,11 @@ type Node struct {
 	BytesOut          uint64      `json:"bytesOut"`
 	ConnectionSeconds int64       `json:"connectionSeconds"`
 	Rates             RateFigures `json:"rates"`
+	// PinnedTenants is the tenants the node is reserved for (large-tenant
+	// pinning), never null; empty for a node open to every tenant. Advertise
+	// is the address it sends redirected clients to, "" when it sets none.
+	PinnedTenants []string `json:"pinnedTenants"`
+	Advertise     string   `json:"advertise"`
 }
 
 // TopicRules is a role's topic grants. Each list is never null.

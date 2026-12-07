@@ -1,6 +1,7 @@
 package broker
 
 import (
+	"fmt"
 	"slices"
 	"testing"
 	"time"
@@ -107,6 +108,23 @@ func TestPinnedTenantStaysOnItsNodes(t *testing.T) {
 
 		return true
 	})
+
+	// Every node lists each node's pins and address with its usage.
+	for _, b := range c.nodes {
+		rows := b.Nodes()
+		require.Len(t, rows, 3)
+
+		for i, row := range rows {
+			require.Equal(t, fmt.Sprintf("n%d", i+1), row.NodeID)
+			require.Equal(t, c.addr(i), row.Advertise, "%s's address", row.NodeID)
+
+			if i < 2 {
+				require.Equal(t, []string{t1}, row.PinnedTenants, "%s's pins", row.NodeID)
+			} else {
+				require.Empty(t, row.PinnedTenants, "n3 is pinned to nobody")
+			}
+		}
+	}
 
 	// t1 on n3 goes to its set; following the reference connects.
 	ref := requireRedirect(t, c.addr(2), "a3", "u1")
