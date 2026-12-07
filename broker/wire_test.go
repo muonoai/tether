@@ -1,6 +1,9 @@
 package broker
 
 import (
+	"bytes"
+	"encoding/binary"
+	"errors"
 	"io"
 	"net"
 	"testing"
@@ -11,11 +14,12 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/muonoai/tether/acl"
+	"github.com/muonoai/tether/audit"
 	"github.com/muonoai/tether/auth"
 	"github.com/muonoai/tether/tenant"
 )
 
-// The wire tests check acks byte for byte, on a single node and
+// The wire tests check acks and refusals byte for byte, on a single node and
 // in a one-node cell, since the Paho interop suite found the two disagreeing
 // (interop/RESULTS.md).
 
@@ -77,6 +81,25 @@ func readFrame(t *testing.T, conn net.Conn) []byte {
 	return append(head, body...)
 }
 
+// requireClosedSilently fails unless the server closes conn without sending
+// another byte.
+func requireClosedSilently(t *testing.T, conn net.Conn) {
+	t.Helper()
+
+	require.NoError(t, conn.SetReadDeadline(time.Now().Add(logWait)))
+
+	buf := make([]byte, 64)
+	n, err := conn.Read(buf)
+
+	var ne net.Error
+	if errors.As(err, &ne) && ne.Timeout() {
+		t.Fatal("connection still open")
+	}
+
+	require.Error(t, err)
+	assert.Zero(t, n, "the server wrote % x before closing", buf[:n])
+}
+
 // A 5.0 ack carries none of the properties of the packet it answers, and a
 // success carries no reason code either: PUBACK and PUBREC answer a publish
 // with user properties in four bytes, as does the PUBCOMP to a PUBREL with
@@ -101,5 +124,73 @@ func TestAckCarriesNoPublishProperties(t *testing.T) {
 
 		writePacket(t, conn, &packets.Pubrel{PacketID: 2, Properties: &packets.Properties{User: user}})
 		assert.Equal(t, []byte{0x70, 0x02, 0x00, 0x02}, readFrame(t, conn), "PUBCOMP")
+	})
+}
+
+// A refused 5.0 publish gets PUBACK or PUBREC 0x87 with nothing else on it,
+// the same five bytes on a single node as in a cell, is audited, and leaves
+// the connection open.
+func TestRefusedPublishAck5(t *testing.T) {
+	wireModes(t, acl.Rules{Publish: []string{"ok/#"}}, func(t *testing.T, addr string, spy *auditSpy) {
+		conn := rawConnect5(t, addr, "refused5", "u1")
+
+		writePacket(t, conn, &packets.Publish{Topic: "no/1", QoS: 1, PacketID: 1, Payload: []byte("x"), Properties: &packets.Properties{}})
+		assert.Equal(t, []byte{0x40, 0x03, 0x00, 0x01, 0x87}, readFrame(t, conn), "PUBACK 0x87")
+
+		writePacket(t, conn, &packets.Publish{Topic: "no/2", QoS: 2, PacketID: 2, Payload: []byte("x"), Properties: &packets.Properties{}})
+		assert.Equal(t, []byte{0x50, 0x03, 0x00, 0x02, 0x87}, readFrame(t, conn), "PUBREC 0x87")
+
+		writePacket(t, conn, &packets.Publish{Topic: "ok/3", QoS: 1, PacketID: 3, Payload: []byte("x"), Properties: &packets.Properties{}})
+		assert.Equal(t, []byte{0x40, 0x02, 0x00, 0x03}, readFrame(t, conn), "the connection lives on")
+
+		evs := spy.await(t, audit.ActionACLDenied, 2)
+		assert.Equal(t, "no/1", evs[0].Meta[audit.MetaTopic])
+		assert.Equal(t, "no/2", evs[1].Meta[audit.MetaTopic])
+	})
+}
+
+// rawPublish311 encodes a 3.1.1 PUBLISH. A QoS 0 one has no packet ID.
+func rawPublish311(name string, qos byte, id uint16, payload string) []byte {
+	var body bytes.Buffer
+
+	_ = binary.Write(&body, binary.BigEndian, uint16(len(name)))
+	body.WriteString(name)
+
+	if qos > 0 {
+		_ = binary.Write(&body, binary.BigEndian, id)
+	}
+
+	body.WriteString(payload)
+
+	return append([]byte{0x30 | qos<<1, byte(body.Len())}, body.Bytes()...)
+}
+
+// MQTT 3.1.1 has no failure ack and no server DISCONNECT. A refused QoS 0
+// publish is dropped, and a refused QoS 1 one closes the connection without
+// a byte: a PUBACK would say the message was kept, and the DISCONNECT Tether
+// used to send is a protocol error to a strict client. Both are audited.
+func TestRefusedPublish311ClosesSilently(t *testing.T) {
+	wireModes(t, acl.Rules{Publish: []string{"ok/#"}}, func(t *testing.T, addr string, spy *auditSpy) {
+		conn, code := rawConnect311(t, addr, "refused311")
+		require.Equal(t, byte(0), code)
+
+		_, err := conn.Write(rawPublish311("no/0", 0, 0, "x"))
+		require.NoError(t, err)
+
+		_, err = conn.Write([]byte{0xc0, 0x00}) // PINGREQ
+		require.NoError(t, err)
+		assert.Equal(t, []byte{0xd0, 0x00}, readFrame(t, conn), "PINGRESP: a refused QoS 0 publish keeps the connection")
+
+		_, err = conn.Write(rawPublish311("ok/1", 1, 1, "x"))
+		require.NoError(t, err)
+		assert.Equal(t, []byte{0x40, 0x02, 0x00, 0x01}, readFrame(t, conn), "PUBACK")
+
+		_, err = conn.Write(rawPublish311("no/2", 1, 2, "x"))
+		require.NoError(t, err)
+		requireClosedSilently(t, conn)
+
+		evs := spy.await(t, audit.ActionACLDenied, 2)
+		assert.Equal(t, "no/0", evs[0].Meta[audit.MetaTopic])
+		assert.Equal(t, "no/2", evs[1].Meta[audit.MetaTopic])
 	})
 }

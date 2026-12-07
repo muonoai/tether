@@ -400,12 +400,6 @@ func (n *clusterNode) dropClients(srv *mqtt.Server) {
 func (n *clusterNode) dropClient(srv *mqtt.Server, cl *mqtt.Client, name string) {
 	n.fenceDrops.Add(1)
 
-	if cl.Properties.ProtocolVersion < 5 {
-		cl.Stop(packets.ErrServerUnavailable)
-
-		return
-	}
-
 	disconnect(srv, n.log, cl, name, packets.ErrServerUnavailable)
 }
 
