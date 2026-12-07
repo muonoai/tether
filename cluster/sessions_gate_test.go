@@ -177,7 +177,7 @@ func TestSplitGateWaitsForEveryNode(t *testing.T) {
 	step("e/#", true)
 }
 
-// Nodes of this release put the capability in their heartbeats.
+// Nodes of this release put both capabilities in their heartbeats.
 func TestHeartbeatListsSplitCapability(t *testing.T) {
 	cell := startMemberCell(t)
 	n1 := cell.nodeOn(t, "n1", 0)
@@ -193,7 +193,7 @@ func TestHeartbeatListsSplitCapability(t *testing.T) {
 	}
 
 	var hb heartbeat
-	if err := json.Unmarshal(e.Value(), &hb); err != nil || !hb.has(capSplitSessions) {
-		t.Fatalf("heartbeat %s, %v: no %q", e.Value(), err, capSplitSessions)
+	if err := json.Unmarshal(e.Value(), &hb); err != nil || !hb.has(capSplitSessions) || !hb.has(capCursorCheckpoints) {
+		t.Fatalf("heartbeat %s, %v: no %q or %q", e.Value(), err, capSplitSessions, capCursorCheckpoints)
 	}
 }

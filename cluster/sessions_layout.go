@@ -74,6 +74,7 @@ type stateRecord struct {
 	DoneThrough   uint64               `json:"done_through,omitempty"`
 	Pending       []uint64             `json:"pending,omitempty"`
 	QoS2Done      []uint64             `json:"qos2_done,omitempty"`
+	Follow        *FollowRecord        `json:"follow,omitempty"`
 }
 
 // stateOf is rec's state. putState sets its Rev.
@@ -86,6 +87,7 @@ func stateOf(rec *SessionRecord) *stateRecord {
 		DoneThrough:   rec.DoneThrough,
 		Pending:       rec.Pending,
 		QoS2Done:      rec.QoS2Done,
+		Follow:        rec.Follow,
 	}
 }
 
@@ -98,6 +100,7 @@ func ownershipOf(rec *SessionRecord, stateRev uint64) *SessionRecord {
 	o.QoS2Out = nil
 	o.Pending = nil
 	o.QoS2Done = nil
+	o.Follow = nil
 	o.StateRev = stateRev
 
 	return &o
@@ -123,7 +126,7 @@ func merge(own *SessionRecord, st *stateRecord) *SessionRecord {
 	}
 
 	m := *own
-	m.Subscriptions, m.QoS2In, m.QoS2Out, m.Pending, m.QoS2Done = nil, nil, nil, nil, nil
+	m.Subscriptions, m.QoS2In, m.QoS2Out, m.Pending, m.QoS2Done, m.Follow = nil, nil, nil, nil, nil, nil
 
 	if st != nil && st.Rev >= own.StateRev {
 		m.Subscriptions = st.Subscriptions
@@ -133,6 +136,7 @@ func merge(own *SessionRecord, st *stateRecord) *SessionRecord {
 		m.DoneThrough = st.DoneThrough
 		m.Pending = st.Pending
 		m.QoS2Done = st.QoS2Done
+		m.Follow = st.Follow
 	}
 
 	return &m

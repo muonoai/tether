@@ -136,6 +136,7 @@ func buildCell(t *testing.T, nats *clustertest.Cluster, nodes int, cfg Config, i
 		ccfg.Replicas = 3
 		ccfg.NoDiscovery = true
 		ccfg.SplitSessions = splitSessionsUnderTest(i)
+		ccfg.CursorCheckpoints = checkpointsUnderTest(i)
 
 		ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 		conn, err := cluster.Connect(ctx, ccfg, testLogger())
@@ -184,7 +185,7 @@ func buildCell(t *testing.T, nats *clustertest.Cluster, nodes int, cfg Config, i
 }
 
 // cellSubjects is a subject of each stream and bucket Provision makes for
-// the cell (the log's "d.>", the control bus's "ctl.>" and the three
+// the cell (the log's "d.>", the control bus's "ctl.>" and the four
 // buckets), for clustertest's WaitInterest. A cell is ready for its nodes
 // once every server routes a write to all of them: until then the first
 // session write, heartbeat or append through a server the interest has not
@@ -204,10 +205,25 @@ func splitSessionsUnderTest(i int) bool {
 	}
 }
 
+// checkpointsUnderTest is whether node i of a test cell follows cursor
+// checkpoints: TETHER_TEST_CURSOR_CHECKPOINTS=1 turns them on everywhere,
+// =mixed on the even nodes (n1, n3), and unset leaves them off.
+func checkpointsUnderTest(i int) bool {
+	switch os.Getenv("TETHER_TEST_CURSOR_CHECKPOINTS") {
+	case "":
+		return false
+	case "mixed":
+		return i%2 == 0
+	default:
+		return true
+	}
+}
+
 func cellSubjects(cfg cluster.Config) []string {
 	return []string{
 		"d.x", "ctl.x",
 		"$KV." + cfg.SessionsBucket() + ".x", "$KV." + cfg.RetainedBucket() + ".x", "$KV." + cfg.MembersBucket() + ".x",
+		"$KV." + cfg.CursorsBucket() + ".x",
 	}
 }
 

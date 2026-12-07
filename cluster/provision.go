@@ -36,6 +36,9 @@ const (
 //   - tether-retained-<cell>: limit markers, LimitMarkerTTL 1 minute.
 //   - tether-members-<cell>: history 1.
 //   - tether-load-<cell>: history 1, limit markers, LimitMarkerTTL 1 minute.
+//   - tether-cursors-<cell>: history 1, MaxAge maxSessionExpiry (the log's
+//     DefaultLogMaxAge when that is 0): a checkpoint older than the log's
+//     messages has nothing left to say.
 //
 // Every one gets c.Replicas() replicas, except that with automatic replicas
 // (Config.Replicas 0) one that exists with more keeps them: a node that
@@ -133,6 +136,14 @@ func Provision(ctx context.Context, c *Conn, cfg Config, maxSessionExpiry time.D
 			Replicas:       replicas,
 			LimitMarkerTTL: limitMarkerTTL,
 		},
+		{
+			Bucket:      cfg.CursorsBucket(),
+			Description: "tether cursor checkpoints",
+			History:     1,
+			Storage:     jetstream.FileStorage,
+			Replicas:    replicas,
+			TTL:         cursorsMaxAge(maxSessionExpiry),
+		},
 	}
 
 	for i := range buckets {
@@ -156,6 +167,16 @@ func Provision(ctx context.Context, c *Conn, cfg Config, maxSessionExpiry time.D
 	}
 
 	return nil
+}
+
+// cursorsMaxAge is how long the cursors bucket keeps a checkpoint nobody
+// writes again: as long as the log keeps a message.
+func cursorsMaxAge(logMaxAge time.Duration) time.Duration {
+	if logMaxAge > 0 {
+		return logMaxAge
+	}
+
+	return DefaultLogMaxAge
 }
 
 // kvStreamPrefix names the stream behind a KV bucket.
