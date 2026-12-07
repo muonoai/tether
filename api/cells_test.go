@@ -120,3 +120,79 @@ func TestPublishInAnotherCellIsMisdirected(t *testing.T) {
 		http.StatusMisdirectedRequest)
 	assert.Contains(t, string(r.body), "east")
 }
+
+// placementEnv is an env whose broker is a node of cell, with east the
+// default cell, and both cells registered.
+func placementEnv(t *testing.T, cellName string) *env {
+	t.Helper()
+
+	e := newEnvWith(t, func(s *api.Services) {
+		cfg := broker.DefaultConfig()
+		cfg.TCPAddress = "127.0.0.1:0"
+
+		b, err := broker.New(cfg, broker.Deps{
+			Auth: s.Auth, Perms: s.Perms, Limits: s.Limits,
+			Placement: &broker.Placement{Cell: cellName, DefaultCell: "east"},
+		})
+		require.NoError(t, err)
+		require.NoError(t, b.Start(t.Context()))
+		t.Cleanup(func() { _ = b.Stop(context.Background()) })
+
+		s.Broker = b
+	})
+
+	for _, name := range []string{"east", "west"} {
+		expect(t, e.do(http.MethodPost, "/tether/v1/cells", map[string]any{"name": name}), http.StatusCreated)
+	}
+
+	return e
+}
+
+// The old cell's half of a move: release refuses while the tenant lives
+// here, and once it has moved drops its retained messages and hands them
+// back.
+func TestReleaseTenantRoute(t *testing.T) {
+	e := placementEnv(t, "east")
+
+	tid := e.createTenant("aorg_1", nil)
+	d := e.provision(tid, "pump", nil)
+	e.grant(tid, "aorg_1", d, "up", []string{"up/#"}, nil)
+
+	expect(t, e.publish(d.username, d.password, map[string]any{"topic": "up/a", "payload": b64("1"), "retain": true}), http.StatusOK)
+
+	expect(t, e.do(http.MethodPost, "/tether/v1/tenants/"+tid+"/release", nil), http.StatusConflict)
+
+	expect(t, e.do(http.MethodPut, "/tether/v1/tenants/"+tid+"/cell", map[string]any{"cell": "west"}), http.StatusOK)
+
+	rel := expect(t, e.do(http.MethodPost, "/tether/v1/tenants/"+tid+"/release", nil), http.StatusOK).json()
+	assert.Equal(t, []any{map[string]any{"topic": "up/a", "payload": b64("1"), "qos": float64(0)}}, rel["retained"])
+	assert.NotContains(t, rel, "error")
+
+	retained := expect(t, e.do(http.MethodGet, "/tether/v1/tenants/"+tid+"/retained", nil), http.StatusOK).json()
+	assert.Empty(t, retained["items"])
+
+	expect(t, e.do(http.MethodPost, "/tether/v1/tenants/"+tid+"/retained/import",
+		map[string]any{"messages": rel["retained"]}), http.StatusConflict)
+
+	expect(t, e.do(http.MethodPost, "/tether/v1/tenants/ttnt_01h455vb4pex5vsknk084sn02q/release", nil), http.StatusNotFound)
+}
+
+// The new cell's half: an import retains what the release handed back.
+func TestImportRetainedRoute(t *testing.T) {
+	e := placementEnv(t, "west")
+
+	r := expect(t, e.do(http.MethodPost, "/tether/v1/tenants", map[string]any{
+		"app_id": testApp, "external_id": "aorg_1", "cell": "west",
+	}), http.StatusCreated).json()
+	tid := r["id"].(string)
+
+	got := expect(t, e.do(http.MethodPost, "/tether/v1/tenants/"+tid+"/retained/import", map[string]any{
+		"messages": []any{map[string]any{"topic": "up/a", "payload": b64("1"), "qos": 1}},
+	}), http.StatusOK).json()
+	assert.Equal(t, float64(1), got["imported"])
+
+	retained := expect(t, e.do(http.MethodGet, "/tether/v1/tenants/"+tid+"/retained", nil), http.StatusOK).json()
+	require.Len(t, retained["items"], 1)
+
+	expect(t, e.do(http.MethodPost, "/tether/v1/tenants/"+tid+"/release", nil), http.StatusConflict)
+}

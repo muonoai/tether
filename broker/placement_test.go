@@ -362,3 +362,108 @@ func connect311Lost(t *testing.T, addr, clientID, user string, lost chan<- error
 
 	return c
 }
+
+// moveTo returns a copy of tn placed in cellName, as the store has it after
+// the move.
+func moveTo(tn *tenant.Tenant, cellName string) *tenant.Tenant {
+	cp := *tn
+	cp.Cell = cellName
+	cp.UpdatedAt = time.Now()
+
+	return &cp
+}
+
+// The last step of a move: east drops the tenant's sessions and retained
+// messages and hands the retained ones back, and west takes them in without
+// overwriting a message a client retained there since.
+func TestReleaseAndImport(t *testing.T) {
+	tn := placed("east")
+	moved := moveTo(tn, "west")
+	tc := startTwoCells(t, map[string]*auth.Identity{"dev": ident(tn, "dev"), "after": ident(moved, "after")})
+	ctx := t.Context()
+
+	// A persistent session with a subscription, gone offline.
+	c, _, err := connect5(t, tc.east.Addr().String(), "keeper", "dev", false)
+	require.NoError(t, err)
+	require.Equal(t, []byte{1}, subscribe5(t, c, "cmd/#"))
+	require.NoError(t, c.Disconnect(&paho.Disconnect{ReasonCode: 0}))
+
+	// A live client.
+	live, _, err := connect5(t, tc.east.Addr().String(), "live", "dev", false)
+	require.NoError(t, err)
+
+	tid := tn.ID.String()
+	require.NoError(t, tc.east.Publish(ctx, tid, "state/a", []byte("1"), 1, true))
+	require.NoError(t, tc.east.Publish(ctx, tid, "$app/b", []byte("2"), 0, true))
+	require.NoError(t, tc.east.Publish(ctx, tid, "state/c", []byte("3"), 0, true))
+
+	require.Eventually(t, func() bool { return len(tc.east.Clients(tid)) == 2 }, waitTimeout, 10*time.Millisecond)
+
+	_, err = tc.east.ReleaseTenant(ctx, tn)
+	require.ErrorIs(t, err, tether.ErrConflict, "east is still the tenant's home")
+
+	rel, err := tc.east.ReleaseTenant(ctx, moved)
+	require.NoError(t, err)
+	assert.Equal(t, 2, rel.Sessions)
+	assert.Equal(t, []RetainedMessage{
+		{Topic: "$app/b", Payload: []byte("2")},
+		{Topic: "state/a", Payload: []byte("1"), QoS: 1},
+		{Topic: "state/c", Payload: []byte("3")},
+	}, rel.Retained)
+	assert.False(t, rel.LogPurged, "no log outside a cell")
+
+	assert.Equal(t, packets.ErrServerMoved.Code, disconnectedWith(t, live))
+	assert.Empty(t, tc.east.Clients(tid))
+	assert.Empty(t, tc.east.Retained(tid, "#"))
+	assert.Empty(t, tc.east.Retained(tid, "$app/#"))
+
+	again, err := tc.east.ReleaseTenant(ctx, moved)
+	require.NoError(t, err, "a second release finds nothing left")
+	assert.Zero(t, again.Sessions)
+	assert.Empty(t, again.Retained)
+
+	// West: a client retained a newer state/c since the move.
+	require.NoError(t, tc.west.Publish(ctx, tid, "state/c", []byte("new"), 0, true))
+
+	_, err = tc.east.ImportRetained(ctx, moved, rel.Retained)
+	require.ErrorIs(t, err, tether.ErrConflict, "east is not the tenant's home any more")
+
+	n, err := tc.west.ImportRetained(ctx, moved, rel.Retained)
+	require.NoError(t, err)
+	assert.Equal(t, 2, n, "state/c was kept as west has it")
+
+	got := map[string]int{}
+	for _, ri := range tc.west.Retained(tid, "#") {
+		got[ri.Topic] = ri.Size
+	}
+
+	assert.Equal(t, map[string]int{"state/a": 1, "state/c": 3}, got)
+	assert.Len(t, tc.west.Retained(tid, "$app/b"), 1)
+
+	n, err = tc.west.ImportRetained(ctx, moved, rel.Retained)
+	require.NoError(t, err)
+	assert.Zero(t, n, "importing twice retains nothing new")
+
+	_, err = tc.west.ImportRetained(ctx, moved, []RetainedMessage{{Topic: "$SYS/x", Payload: []byte("1")}})
+	require.Error(t, err)
+
+	// The tenant's clients start afresh in west.
+	_, ca, err := connect5(t, tc.west.Addr().String(), "keeper", "after", false)
+	require.NoError(t, err)
+	assert.False(t, ca.SessionPresent)
+}
+
+func TestReleaseNeedsPlacement(t *testing.T) {
+	tn := placed("west")
+	b := startBroker(t, map[string]*auth.Identity{}, nil)
+
+	_, err := b.ReleaseTenant(t.Context(), tn)
+	require.ErrorIs(t, err, tether.ErrConflict)
+
+	_, err = b.ReleaseTenant(t.Context(), nil)
+	require.ErrorIs(t, err, tether.ErrInvalidInput)
+
+	n, err := b.ImportRetained(t.Context(), tn, []RetainedMessage{{Topic: "a", Payload: []byte("1")}})
+	require.NoError(t, err, "without placement every tenant lives here")
+	assert.Equal(t, 1, n)
+}

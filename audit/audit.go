@@ -55,6 +55,7 @@ const (
 	ActionRetainedDelete  = "admin.retained.delete"
 	ActionTenantPlace     = "admin.tenant.place"
 	ActionTenantRelease   = "admin.tenant.release"
+	ActionRetainedImport  = "admin.retained.import"
 	ActionCellCreate      = "admin.cell.create"
 	ActionCellUpdate      = "admin.cell.update"
 	ActionCellDelete      = "admin.cell.delete"

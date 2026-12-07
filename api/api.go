@@ -110,6 +110,7 @@ func Register(admin, public forge.Router, s Services) error {
 		a.registerRoles(admin),
 		a.registerClients(admin),
 		a.registerCells(admin),
+		a.registerRelease(admin),
 		a.registerPublish(public),
 	)
 }
