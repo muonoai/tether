@@ -18,8 +18,11 @@ All under `/v1/tenants`. Lists are `{"items": [...]}` (`[]`, never null), paged 
 |---|---|
 | `POST /v1/tenants` | body `{app_id, external_id, name, limits}`; 201 with the tenant. Limits are `tenant.Limits` JSON (`max_connections`, `messages_per_second`, `burst`, `max_session_expiry`, `max_sessions`), so `max_session_expiry` is nanoseconds. Negative limits, and a `max_session_expiry` above zero but under one second, are 400 (`tenant.Limits.Validate`). A reused external ID is 409. |
 | `GET /v1/tenants`, `GET /:tenantId` | list, get |
-| `PATCH /:tenantId` | body `{name, enabled, limits}`, absent fields untouched; then `Broker.UpdateTenant` (live connections take the new limits, or are disconnected when disabled) |
+| `PATCH /:tenantId` | body `{name, enabled, limits}`, absent fields untouched; then `Broker.UpdateTenant(Tenants.Effective(...))` (live connections take the new limits with the per-tenant overrides on top, or are disconnected when disabled). The response is the record as stored. |
 | `DELETE /:tenantId` | 204. `Delete` first (409 while devices exist, and then nothing changes); on success `Broker.UpdateTenant` with a disabled copy so live connections end |
+| `GET /:tenantId/limits` | `service.TenantLimits`: `{override, stored, effective}`, the override read from the per-tenant config now. Without tenant config the override is `{}` and effective equals stored. |
+| `PUT /:tenantId/limits/override` | body `tenantcfg.LimitsOverride` (`max_connections`, `messages_per_second`, `burst`, `max_session_expiry` as a duration string like `"24h"` or nanoseconds, `max_sessions`; an absent field keeps the stored value, a set one wins, zero included). The body replaces the tenant's whole override; unknown fields are ignored, as everywhere here. 200 `{override, stored, effective}`, then `Broker.UpdateTenant(Tenants.Effective(...))` so live connections take it, on every node of a cell. Invalid values 400. Without tenant config 501. The request struct spells the fields out: forge's binder leaves an embedded struct empty. |
+| `DELETE /:tenantId/limits/override` | 204; the tenant falls back to the app-wide override in vault, if any, else its stored limits. Removing none is fine. 501 without tenant config. |
 | `POST /:tenantId/devices` | body `{name, client_id, roles, expires_at}`; 201 `{device, username, password}` with `Cache-Control: no-store` |
 | `GET /:tenantId/devices`, `GET .../devices/:deviceId` | never a password |
 | `DELETE .../devices/:deviceId` | 204 |
@@ -50,6 +53,7 @@ Most routes are wrapped where they're registered (`audited(a, describe, handler)
 |---|---|---|
 | `POST /v1/tenants` | `admin.tenant.create` | TenantID and `target` the new tenant; Meta `app_id`, `external_id` of the tenant created. A failed create has neither TenantID nor pair, so it goes to the trail with no tenant (`TestTenantCreateFailureCarriesNoPair`) |
 | `PATCH /:tenantId` | `admin.tenant.update` | `audit.TenantUpdated`, the dashboard's shape: `target` the tenant; Meta `enabled` when the body set it, `limits_changed` always (`TestTenantUpdateEventShape`) |
+| `PUT\|DELETE /:tenantId/limits/override` | `admin.tenant.limits` | `audit.TenantLimitsOverride`: `target` the tenant, Meta `removed` (false for PUT) |
 | `DELETE /:tenantId` | `admin.tenant.delete` | `target` the tenant; Meta `app_id`, `external_id` read before the delete |
 | `POST .../devices` | `admin.device.provision` | Subject and `target` the new device, ClientID the pinned client ID |
 | `POST .../rotate`, `.../revoke`, `DELETE .../devices/:deviceId` | `admin.device.rotate`, `revoke`, `delete` | Subject and `target` the device |
@@ -78,7 +82,7 @@ Public. HTTP Basic: username is the key ID, password the raw key. Body `{"topic"
 
 ## Errors
 
-`mapError` is the one place errors become HTTP: `ErrInvalidInput` 400 (with the reason), `auth.ErrBadCredentials` 401, `auth.ErrNotAuthorized` and `ErrTenantDisabled` 403, `tether.ErrNotAuthorized` 403 (with the reason, the ACL denial), `ErrNotFound` 404, `ErrConflict` 409 (with the reason), `auth.ErrRateLimited` 429, `auth.ErrUnavailable` 503, `warden.ErrRoleNotFound` 400, `keysmith.ErrKeyNotFound` 404, a rotate of a revoked key 409, anything else 500. 404, 401 and 403 texts are fixed; an unmapped error never reaches the body (and Forge redacts 5xx bodies) but is logged through `Services.Logger`. A broker that is not running makes `ErrNotFound` and `ErrConflict` mean nothing, so those become 503.
+`mapError` is the one place errors become HTTP: `ErrInvalidInput` 400 (with the reason), `auth.ErrBadCredentials` 401, `auth.ErrNotAuthorized` and `ErrTenantDisabled` 403, `tether.ErrNotAuthorized` 403 (with the reason, the ACL denial), `ErrNotFound` 404, `ErrConflict` 409 (with the reason), `auth.ErrRateLimited` 429, `auth.ErrUnavailable` 503, `tether.ErrNotConfigured` 501 (with the reason; not logged, it is a deployment choice), `warden.ErrRoleNotFound` 400, `keysmith.ErrKeyNotFound` 404, a rotate of a revoked key 409, anything else 500. 404, 401 and 403 texts are fixed; an unmapped error never reaches the body (and Forge redacts 5xx bodies) but is logged through `Services.Logger`. A broker that is not running makes `ErrNotFound` and `ErrConflict` mean nothing, so those become 503.
 
 Forge's binder treats a non-pointer field without `omitempty` or `optional:"true"` as required (400 "invalid request: ..."); the request structs rely on that for `name`, `app_id`, `external_id`, `roles` and a role's `slug`.
 

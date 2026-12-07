@@ -125,8 +125,10 @@ func tenantsUpdateHandler(sp ServicesProvider) handlerFunc[UpdateTenantInput, Te
 
 		// Live connections keep the tenant they connected with until told:
 		// this gives them the new limits, or disconnects them when it is
-		// disabled. It is harmless while the broker is stopped.
-		s.Broker.UpdateTenant(updated)
+		// disabled. It is harmless while the broker is stopped. The
+		// snapshot carries the per-tenant config's limit overrides, so it
+		// does not undo them; the response shows the tenant as stored.
+		s.Broker.UpdateTenant(s.Tenants.Effective(ctx, updated))
 
 		return fromTenant(updated), nil
 	}

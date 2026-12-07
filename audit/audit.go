@@ -42,6 +42,7 @@ const (
 	ActionTenantCreate    = "admin.tenant.create"
 	ActionTenantUpdate    = "admin.tenant.update"
 	ActionTenantDelete    = "admin.tenant.delete"
+	ActionTenantLimits    = "admin.tenant.limits"
 	ActionDeviceProvision = "admin.device.provision"
 	ActionDeviceRotate    = "admin.device.rotate"
 	ActionDeviceRevoke    = "admin.device.revoke"
@@ -115,6 +116,19 @@ func TenantUpdated(tenantID string, enabled *bool, limitsChanged bool) Event {
 	}
 
 	ev.Meta[MetaLimitsChanged] = limitsChanged
+
+	return ev
+}
+
+// MetaRemoved is true on an admin.tenant.limits event that removed the
+// tenant's own limit overrides, false on one that set them.
+const MetaRemoved = "removed"
+
+// TenantLimitsOverride is the admin.tenant.limits event of tenantID: its
+// limit overrides in the per-tenant config were set, or removed.
+func TenantLimitsOverride(tenantID string, removed bool) Event {
+	ev := Event{Action: ActionTenantLimits, TenantID: tenantID, Meta: Target(tenantID)}
+	ev.Meta[MetaRemoved] = removed
 
 	return ev
 }

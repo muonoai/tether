@@ -88,7 +88,7 @@ None of the reads asks a database, warden, keysmith or ledger anything the messa
 | Intent | Input | Output | Invalidates |
 |---|---|---|---|
 | `tenants.create` | `{appId, externalId, name?, limits?: Limits}` | `Tenant`. Missing `appId` or `externalId`, or a negative limit, is `BAD_REQUEST`; an `externalId` another tenant uses is `CONFLICT`. | `tenants.list`, `overview.stats` |
-| `tenants.update` | `{tenantId, name?, enabled?, limits?: Limits}` | `Tenant`. `limits` replaces all five; this is the set-quota command. Live connections take the new limits, or are dropped when disabled. | `tenants.list`, `tenants.get`, `clients.list`, `overview.stats`, `quotas.get` |
+| `tenants.update` | `{tenantId, name?, enabled?, limits?: Limits}` | `Tenant` (as stored). `limits` replaces all five; this is the set-quota command. Live connections take the new limits, with the per-tenant overrides from vault on top (`Tenants.Effective`), or are dropped when disabled. | `tenants.list`, `tenants.get`, `clients.list`, `overview.stats`, `quotas.get` |
 | `tenants.delete` | `{tenantId}` | `Ack`. `CONFLICT` while the tenant has devices, and then nothing changes. | `tenants.list`, `tenants.get`, `clients.list`, `overview.stats`, `quotas.get` |
 | `devices.provision` | `{tenantId, name, clientId?, roles?: string[], expiresAt?}` | `Credentials`. `SecretResponse`: shown once, never replayed. | `devices.list` |
 | `devices.rotate` | `{tenantId, deviceId, graceSeconds?}` | `Credentials`. `SecretResponse`. The old key works for `graceSeconds` (0 is keysmith's default). A revoked device is `CONFLICT`. | `devices.list`, `devices.get` |

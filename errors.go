@@ -19,4 +19,9 @@ var (
 
 	// ErrNotAuthorized is returned when a client may not perform the requested action.
 	ErrNotAuthorized = errors.New("tether: not authorized")
+
+	// ErrNotConfigured is returned when a caller asks for a feature the
+	// deployment has turned off, such as per-tenant config with no store
+	// behind it.
+	ErrNotConfigured = errors.New("tether: not configured")
 )
