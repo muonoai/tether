@@ -3,6 +3,7 @@ package broker
 import (
 	"fmt"
 	"slices"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -48,10 +49,36 @@ func startPinCellPaced(t *testing.T, proxied int, advertise bool, every time.Dur
 			}
 		},
 		func(b *Broker) {
+			b.cluster.metrics = &pinMetrics{}
 			b.cluster.Load = cluster.NewLoad(b.cluster.Conn, b.cluster.Config)
 			b.cluster.readerIdle = pinCellReaderIdle
 			b.cluster.readerSweep = 50 * time.Millisecond
 		})
+}
+
+// pinMetrics is a ClusterMetrics that counts the pin reports alone.
+type pinMetrics struct {
+	noClusterMetrics
+
+	redirects, strays, moves atomic.Uint64
+}
+
+func (m *pinMetrics) PinRedirect() { m.redirects.Add(1) }
+func (m *pinMetrics) PinStray()    { m.strays.Add(1) }
+func (m *pinMetrics) PinMove()     { m.moves.Add(1) }
+
+// requirePinMetrics checks that every node of a pin cell reported each
+// redirect, stray and move it counted to its metrics.
+func requirePinMetrics(t *testing.T, c *liveCell) {
+	t.Helper()
+
+	for i, b := range c.nodes {
+		m, ok := b.cluster.metrics.(*pinMetrics)
+		require.True(t, ok, "node %d has no pin metrics", i)
+		require.Equal(t, b.cluster.pinRedirects.Load(), m.redirects.Load(), "node %d's redirects", i)
+		require.Equal(t, b.cluster.pinStrays.Load(), m.strays.Load(), "node %d's strays", i)
+		require.Equal(t, b.cluster.pinMoves.Load(), m.moves.Load(), "node %d's moves", i)
+	}
 }
 
 // setPinTimings sets pinInterval and pinMovesPerTick until the test ends.
@@ -175,6 +202,7 @@ func TestPinnedTenantStaysOnItsNodes(t *testing.T) {
 	require.Equal(t, []string{t1}, n1.cluster.readerTenants())
 	require.Equal(t, []string{t1}, n2.cluster.readerTenants())
 	require.Equal(t, []string{t2}, n3.cluster.readerTenants())
+	requirePinMetrics(t, c)
 }
 
 // A 3.1.1 client has no redirect, so one that lands where its tenant is not
@@ -195,6 +223,7 @@ func TestPinnedStray311Served(t *testing.T) {
 	// It is not moved: a 3.1.1 client cannot be told where to go.
 	time.Sleep(5 * pinInterval)
 	require.Zero(t, n3.cluster.pinMoves.Load())
+	requirePinMetrics(t, c)
 
 	_ = conn.Close()
 
@@ -343,6 +372,7 @@ func TestPinnedMovesPaced(t *testing.T) {
 
 	eventuallyLive(t, "every client moved", func() bool { return n3.cluster.pinMoves.Load() == 3 })
 	require.GreaterOrEqual(t, time.Since(first), 400*time.Millisecond, "three moves take at least two more looks")
+	requirePinMetrics(t, c)
 
 	for _, cl := range clients {
 		select {

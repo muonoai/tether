@@ -173,7 +173,8 @@ type clusterNode struct {
 	// pinRedirects counts CONNECTs refused with 0x9C because their tenant
 	// is placed on other nodes, pinStrays the clients served here although
 	// it is (3.1.1, or no home advertises an address), and pinMoves the
-	// connections moved away with DISCONNECT 0x9C (clusterpin.go).
+	// connections moved away with DISCONNECT 0x9C (clusterpin.go). Each is
+	// also reported to metrics.
 	pinRedirects, pinStrays, pinMoves atomic.Uint64
 
 	// handoverLost counts log deliveries a same-node handover lost to the

@@ -59,6 +59,22 @@ type ClusterMetrics interface {
 	// ReplayMessage counts a message a replay sent to a session that came
 	// back (or moved here) behind the tenant's reader.
 	ReplayMessage()
+
+	// PinRedirect counts a CONNECT refused with 0x9C (use another server)
+	// because its tenant is placed on other nodes of the cell (large-tenant
+	// pinning, clusterpin.go).
+	PinRedirect()
+
+	// PinStray counts a client served on a node its tenant is not placed
+	// on: a 3.1.1 client, or any client when none of the nodes it belongs
+	// on advertises an address. A stray costs the node a reader of its
+	// tenant's log, so a steady rate means the load balancer is not
+	// routing by tenant.
+	PinStray()
+
+	// PinMove counts a connection the node moved to the node its tenant is
+	// placed on with DISCONNECT 0x9C.
+	PinMove()
 }
 
 // Reasons AuthFailure reports, one per CONNACK reason the broker refuses
@@ -98,6 +114,9 @@ func (noClusterMetrics) ClusterFenced(bool)        {}
 func (noClusterMetrics) LogAppended(time.Duration) {}
 func (noClusterMetrics) CASLost()                  {}
 func (noClusterMetrics) ReplayMessage()            {}
+func (noClusterMetrics) PinRedirect()              {}
+func (noClusterMetrics) PinStray()                 {}
+func (noClusterMetrics) PinMove()                  {}
 
 // authReason is the AuthFailure reason for a refusal with code.
 func authReason(code packets.Code) string {

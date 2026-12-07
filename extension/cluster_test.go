@@ -264,6 +264,13 @@ func TestTwoExtensionsFormACell(t *testing.T) {
 	assert.Equal(t, "1", metricValue(t, b.app, extension.MetricLogAppendSeconds+"_count"), "B's publish went through the log")
 	assert.Equal(t, "0", metricValue(t, b.app, extension.MetricCASLost))
 	assert.Equal(t, "0", metricValue(t, b.app, extension.MetricReplayMessages))
+
+	// Nothing is pinned, so nothing is redirected, strayed or moved.
+	for _, e := range envs {
+		for _, m := range []string{extension.MetricPinRedirects, extension.MetricPinStrays, extension.MetricPinMoves} {
+			assert.Equal(t, "0", metricValue(t, e.app, m), m)
+		}
+	}
 }
 
 // The embedded server takes no client without the cell's credentials: a

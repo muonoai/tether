@@ -216,7 +216,7 @@ For the [Forge dashboard](https://github.com/xraph/forge-dashboard), the extensi
 
 A signed-in user only sees their own tenant: the one their session's `tenant_id` claim names if your auth provider sets it, otherwise the org of the Forge scope your auth middleware puts on the request (Authsome does this for you). Asking for another tenant gets `PERMISSION_DENIED`, and a session that names no tenant is refused outright. If your dashboard users run the whole node, pass `WithDashboardOperators()` or set `dashboard_operators: true`, and every signed-in user can reach any tenant and create, change and delete tenants.
 
-Metrics go through the app's `forge.Metrics` and scrape from `/_/metrics` as `forge_tether_connections`, `forge_tether_messages_in_total`, `forge_tether_messages_out_total`, `forge_tether_auth_failures_total{reason}` and `forge_tether_acl_denials_total{op}`. A node in a cell adds `forge_tether_cluster_fenced`, `forge_tether_log_append_seconds`, `forge_tether_cas_lost_total` and `forge_tether_replay_messages_total`, and metering, entitlements and audit add theirs (see [Billing and audit](#billing-and-audit)). None of them carry a tenant label.
+Metrics go through the app's `forge.Metrics` and scrape from `/_/metrics` as `forge_tether_connections`, `forge_tether_messages_in_total`, `forge_tether_messages_out_total`, `forge_tether_auth_failures_total{reason}` and `forge_tether_acl_denials_total{op}`. A node in a cell adds `forge_tether_cluster_fenced`, `forge_tether_log_append_seconds`, `forge_tether_cas_lost_total`, `forge_tether_replay_messages_total`, and for pinned tenants `forge_tether_pin_redirects_total`, `forge_tether_pin_strays_total` and `forge_tether_pin_moves_total`, and metering, entitlements and audit add theirs (see [Billing and audit](#billing-and-audit)). None of them carry a tenant label.
 
 ## Run a cell
 
@@ -364,6 +364,38 @@ You can put `dsn:` under `server.database` instead, but the variable wins when b
 Create the database and a role that owns it first. Tether makes the tables itself, for Tether, keysmith and warden, before the node starts serving. Nodes can start at the same moment: they take turns on the schema, and whichever gets there second finds it already done. The turns are grove's session advisory locks, so connect straight to PostgreSQL or through a pooler in session mode. pgbouncer in transaction mode hands each statement to whatever server connection is free, and the lock and the work it guards can land on different sessions. Nothing is copied over from an existing SQLite file, so a node you switch starts with an empty database.
 
 With `driver: postgres` the `server.sqlite_path` key is ignored and no SQLite file is made. Setting a DSN while the driver is `sqlite` is an error, since silently running on a local file would split a cell's state across hosts. `driver: postgresql` works too. We've run the tests that need a server against PostgreSQL 16 and 17. CI doesn't run them: nothing there sets `TETHER_TEST_POSTGRES`, so they skip.
+
+### Give a large tenant nodes of its own
+
+Every node with clients of a tenant reads that tenant's QoS 1 and 2 messages from the cell's log, all of them, whether or not its own clients match. For most tenants that's nothing. For a tenant with tens of thousands of devices spread over twenty nodes, it's the whole of its traffic read twenty times. Pinning gives a tenant like that a few nodes of its own, so its log is read there and nowhere else.
+
+You pin a tenant in the config of the nodes you want it on:
+
+```yaml
+# p1.yaml. p2.yaml is the same with its own address.
+tether:
+  cluster:
+    pinned_tenants: ["ttnt_01k..."]
+    advertise: "p1.mqtt.example.com:8883"
+```
+
+A node that lists tenants is reserved for them, and the tenants it doesn't list belong on the nodes that list none. So you end up with two pools: the tenant's nodes, and the open nodes everyone else shares. A node can list more than one tenant if you'd like a few big tenants to share a pool. Each node announces its pins in its heartbeat, which means the cell always knows which live nodes belong to which tenant, and changing a pin is a config change and a restart of that node. Roll a pool one node at a time, like any other restart.
+
+The routing itself happens at your load balancer. Tether only learns the tenant from the client's credentials, and by then the connection has already landed on some node. Give the pinned tenant its own hostname, `acme.mqtt.example.com` say, and point it at its pool, while everyone else keeps the shared hostname on the open nodes. Over TLS a TCP load balancer can pick the pool from SNI without terminating anything (HAProxy's `req.ssl_sni`, for one), or you can give each pool its own load balancer and DNS name. Either way your certificate has to cover every name a client connects with, the per-node names below included.
+
+That leaves the clients your load balancer gets wrong, and this is where MQTT 5 and 3.1.1 part ways:
+
+- A 5.0 client on a node where its tenant doesn't belong gets CONNACK 0x9C, use another server, with the Server Reference of one of its tenant's nodes. It happens straight after the client authenticates, before the node sets anything up for it. Tether sends `advertise` exactly as you wrote it, so write it the way your clients connect. Plenty of client libraries hand you the reason code and the reference and leave the reconnect to you, so check what yours does.
+- A 3.1.1 client has no redirect, so it's served where it landed. Refusing it would only take the tenant offline behind a load balancer that keeps sending it back. It costs that node a reader of the tenant's log until the client leaves.
+- Nothing is ever sent to a node without an `advertise`. If none of a tenant's nodes set one, its clients are served wherever they land, so redirects are something you turn on by giving nodes addresses.
+
+`advertise` is the address a client reaches that one node at, past the load balancer: a DNS name per node, a Service per pod on Kubernetes, whatever your setup gives you. It's different on every node, so every pinned node needs its own config file, and `TETHER_NODE_ID` alone won't do.
+
+Nodes also fix things up after the fact. Once a second each node looks for 5.0 connections that no longer belong on it, because you added a pin or a pinned node came back, and moves up to 100 of them with DISCONNECT 0x9C and a reference. A big move trickles across over a few seconds and never turns into a reconnect storm. 3.1.1 connections are never moved.
+
+If every node of a tenant's pool goes down, the open nodes take the tenant until one of its own comes back, and then they move its 5.0 clients home. Give the pinned hostname the open nodes as a fallback (HAProxy's `backup` servers do exactly this) and the tenant stays up through it. A node that stops cleanly leaves placement straight away, and one that dies leaves it after three load intervals, 6 seconds by default. In a cell where every node lists some tenant, the tenants nobody lists are served everywhere.
+
+Three counters tell you how well the routing works: `forge_tether_pin_redirects_total`, `forge_tether_pin_strays_total` and `forge_tether_pin_moves_total`. Redirects and moves in small numbers are normal. A steady rate of strays means 3.1.1 devices keep landing on the wrong pool, and that's one to fix at the load balancer. `nodes.list` in the dashboard contract shows each node's pins and address.
 
 ## Run several cells
 

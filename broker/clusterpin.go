@@ -124,6 +124,7 @@ func (b *Broker) placeConnect(cl *mqtt.Client, tenantID string, log *slog.Logger
 	}
 
 	b.cluster.pinStrays.Add(1)
+	b.cluster.metrics.PinStray()
 	log.Debug("tether: serving a client on a node its tenant is not placed on",
 		slog.Int("protocol", int(cl.Properties.ProtocolVersion)), slog.Bool("home_advertised", ref != ""))
 
@@ -136,6 +137,7 @@ func (b *Broker) placeConnect(cl *mqtt.Client, tenantID string, log *slog.Logger
 func (h *hook) redirectToNode(cl *mqtt.Client, log *slog.Logger, ref string) bool {
 	h.b.state.refuseTo(cl, packets.ErrUseAnotherServer, ref)
 	h.b.cluster.pinRedirects.Add(1)
+	h.b.cluster.metrics.PinRedirect()
 	log.Debug("tether: client redirected to the node its tenant is placed on", slog.String("server_reference", ref))
 
 	return false
@@ -224,6 +226,7 @@ func (b *Broker) movePinned() {
 
 	for _, m := range moves {
 		n.pinMoves.Add(1)
+		n.metrics.PinMove()
 
 		st := m.st
 		if !n.goLive(func() { disconnect(srv, b.log, st.cl, st.nsID(), packets.ErrUseAnotherServer) }) {
