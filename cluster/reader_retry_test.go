@@ -34,14 +34,18 @@ func (j *unansweredJS) Stream(ctx context.Context, name string) (jetstream.Strea
 	return j.s, nil
 }
 
-// unansweredStream is a stream whose info, ordered consumer creates and
-// last-message reads go unanswered a set number of times each, the way a
-// stream electing a leader drops them.
+// unansweredStream is a stream whose info, ordered and durable consumer
+// creates and last-message reads go unanswered a set number of times each,
+// the way a stream electing a leader drops them.
 type unansweredStream struct {
 	jetstream.Stream
 
-	mu                                                 sync.Mutex
-	openMisses, infoMisses, consumerMisses, lastMisses int
+	mu                                                                sync.Mutex
+	openMisses, infoMisses, consumerMisses, durableMisses, lastMisses int
+
+	// madeMisses are ordered consumer creates the server carries out and
+	// whose answer is lost.
+	madeMisses int
 }
 
 func (s *unansweredStream) miss(n *int) bool {
@@ -61,7 +65,7 @@ func (s *unansweredStream) left() int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	return s.openMisses + s.infoMisses + s.consumerMisses + s.lastMisses
+	return s.openMisses + s.infoMisses + s.consumerMisses + s.durableMisses + s.lastMisses + s.madeMisses
 }
 
 func (s *unansweredStream) Info(ctx context.Context, opts ...jetstream.StreamInfoOpt) (*jetstream.StreamInfo, error) {
@@ -77,7 +81,23 @@ func (s *unansweredStream) OrderedConsumer(ctx context.Context, cfg jetstream.Or
 		return nil, context.DeadlineExceeded
 	}
 
+	if s.miss(&s.madeMisses) {
+		if _, err := s.Stream.OrderedConsumer(ctx, cfg); err != nil {
+			return nil, err
+		}
+
+		return nil, context.DeadlineExceeded
+	}
+
 	return s.Stream.OrderedConsumer(ctx, cfg)
+}
+
+func (s *unansweredStream) CreateOrUpdateConsumer(ctx context.Context, cfg jetstream.ConsumerConfig) (jetstream.Consumer, error) {
+	if s.miss(&s.durableMisses) {
+		return nil, context.DeadlineExceeded
+	}
+
+	return s.Stream.CreateOrUpdateConsumer(ctx, cfg)
 }
 
 func (s *unansweredStream) GetLastMsgForSubject(ctx context.Context, subj string) (*jetstream.RawStreamMsg, error) {
@@ -163,4 +183,64 @@ func TestBucketOpenRetriesUnansweredRequests(t *testing.T) {
 	if left := flaky.left(); left != 0 {
 		t.Fatalf("%d unanswered opens left, so they were not sent again", left)
 	}
+}
+
+// A shared group's first member on a node joins through a durable consumer
+// create nobody answered: on a loaded CI runner the create went unanswered
+// while the R3 durable another node had just made elected its leader, and
+// the join failed once Join's 5 s ran out (TestSharedMemberLoss).
+func TestSharedJoinRetriesUnansweredCreate(t *testing.T) {
+	conns, cfg := startCellConns(t, 1)
+	c := conns[0]
+
+	app := NewLog(c, cfg)
+
+	s := &unansweredStream{durableMisses: 2}
+	c.js = &unansweredJS{JetStream: c.js, s: s}
+
+	sh := NewShared(c, cfg, NewLog(c, cfg))
+	t.Cleanup(sh.Close)
+
+	m := &member{}
+
+	start := time.Now()
+	mustJoin(t, sh, testTenant, "g", "s/#", m)
+
+	if left := s.left(); left != 0 {
+		t.Fatalf("%d unanswered creates left, so they were not sent again", left)
+	}
+
+	if took := time.Since(start); took > 3*time.Second {
+		t.Fatalf("took %s, not the retry gaps", took)
+	}
+
+	mustAppend(t, app, LogMessage{Tenant: testTenant, Topic: "s/1", QoS: 1})
+	waitFor(t, "the message handed to the member", 10*time.Second, func() bool { return m.count() == 1 })
+}
+
+// A consumer create whose answer is lost after the server made the consumer
+// leaves that consumer behind. The replay's (30 s inactive) outlived
+// TestReplaySettle's wait for the log to have none; it is deleted once a
+// later create is answered.
+func TestUnansweredCreateLeavesNoConsumer(t *testing.T) {
+	conns, cfg := startCellConns(t, 1)
+	c := conns[0]
+
+	s := &unansweredStream{madeMisses: 2}
+	c.js = &unansweredJS{JetStream: c.js, s: s}
+	l := NewLog(c, cfg)
+
+	r, err := l.Reader(testTenant, 0, newCollector().fn)
+	if err != nil {
+		t.Fatalf("reader through two lost answers: %v", err)
+	}
+
+	if left := s.left(); left != 0 {
+		t.Fatalf("%d lost answers left, so the creates were not sent again", left)
+	}
+
+	waitConsumers(t, l, 1)
+
+	r.Stop()
+	waitNoConsumers(t, l)
 }

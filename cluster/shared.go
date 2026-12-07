@@ -439,7 +439,7 @@ func (g *sharedGroup) consumer(ctx context.Context) (jetstream.Consumer, error) 
 		inactive = info.Config.MaxAge
 	}
 
-	cons, err := st.CreateOrUpdateConsumer(ctx, jetstream.ConsumerConfig{
+	cfg := jetstream.ConsumerConfig{
 		Durable:           g.name,
 		FilterSubject:     subject.LogFilter(g.key.tenant, g.key.filter),
 		DeliverPolicy:     jetstream.DeliverNewPolicy,
@@ -448,6 +448,18 @@ func (g *sharedGroup) consumer(ctx context.Context) (jetstream.Consumer, error) 
 		MaxAckPending:     sharedMaxAckPending,
 		MaxDeliver:        -1,
 		InactiveThreshold: inactive,
+	}
+
+	// The create goes unanswered while the stream, or the durable made by
+	// another node a moment ago, elects a leader. Sending the same config
+	// again is harmless: it opens the durable the first one made.
+	var cons jetstream.Consumer
+
+	err = retryUnanswered(ctx, func(actx context.Context) error {
+		var cerr error
+		cons, cerr = st.CreateOrUpdateConsumer(actx, cfg)
+
+		return cerr
 	})
 	if err != nil {
 		return nil, s.log.wrapErr("shared consumer", err)

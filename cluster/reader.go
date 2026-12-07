@@ -11,6 +11,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
+	"github.com/nats-io/nuid"
 
 	"github.com/muonoai/tether"
 	"github.com/muonoai/tether/subject"
@@ -291,12 +292,21 @@ func (l *Log) consumer(ctx context.Context, tenant string, start uint64, inactiv
 		return nil, err
 	}
 
-	// A create nobody answered may still have made its consumer; the server
-	// removes that one once it has been inactive for inactive.
-	var cons jetstream.Consumer
+	// A create nobody answered may still have made its consumer. Each
+	// attempt names its consumers with a prefix of its own (nats.go names
+	// the first <prefix>_1), so once an attempt is answered the ones before
+	// it are deleted: by then the stream has a leader, and a create still on
+	// its way to the old one is not coming. One left behind anyway goes once
+	// it has been inactive for inactive.
+	var (
+		cons  jetstream.Consumer
+		stray []string
+	)
 
 	err = retryUnanswered(ctx, func(actx context.Context) error {
 		var cerr error
+
+		prefix := nuid.Next()
 
 		cons, cerr = st.OrderedConsumer(actx, jetstream.OrderedConsumerConfig{
 			FilterSubjects:    []string{subject.LogTenantAll(tenant)},
@@ -304,7 +314,11 @@ func (l *Log) consumer(ctx context.Context, tenant string, start uint64, inactiv
 			OptStartSeq:       start,
 			InactiveThreshold: inactive,
 			MaxResetAttempts:  l.maxResets(),
+			NamePrefix:        prefix,
 		})
+		if cerr != nil {
+			stray = append(stray, prefix+"_1")
+		}
 
 		return cerr
 	})
@@ -312,9 +326,32 @@ func (l *Log) consumer(ctx context.Context, tenant string, start uint64, inactiv
 		return nil, l.wrapErr("create log consumer", err)
 	}
 
+	if len(stray) > 0 {
+		go l.dropStray(context.WithoutCancel(ctx), stray)
+	}
+
 	l.consumers.Add(1)
 
 	return cons, nil
+}
+
+// dropStray deletes the consumers named by the creates of consumer that
+// nobody answered, best effort: one that was never made is not found. ctx
+// carries no cancel, since the cleanup outlives the call that needed it.
+func (l *Log) dropStray(ctx context.Context, names []string) {
+	ctx, cancel := context.WithTimeout(ctx, cleanupWait)
+	defer cancel()
+
+	st, err := l.stream(ctx)
+	if err != nil {
+		return
+	}
+
+	for _, name := range names {
+		if err := st.DeleteConsumer(ctx, name); err != nil && !errors.Is(err, jetstream.ErrConsumerNotFound) {
+			l.logger.Debug("log consumer cleanup failed", "consumer", name, "error", err)
+		}
+	}
 }
 
 // messages starts the iterator of cons with pull heartbeat hb, or the Log's

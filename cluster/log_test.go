@@ -475,6 +475,14 @@ func TestReaderStop(t *testing.T) {
 func waitNoConsumers(t *testing.T, l *Log) {
 	t.Helper()
 
+	waitConsumers(t, l, 0)
+}
+
+// waitConsumers waits up to 15 s for the log stream to have exactly n
+// consumers.
+func waitConsumers(t *testing.T, l *Log, n int) {
+	t.Helper()
+
 	deadline := time.Now().Add(15 * time.Second)
 
 	var got int
@@ -490,14 +498,14 @@ func waitNoConsumers(t *testing.T, l *Log) {
 			t.Fatal(err)
 		}
 
-		if got = info.State.Consumers; got == 0 {
+		if got = info.State.Consumers; got == n {
 			return
 		}
 
 		time.Sleep(50 * time.Millisecond)
 	}
 
-	t.Fatalf("log stream still has %d consumers", got)
+	t.Fatalf("log stream has %d consumers, want %d", got, n)
 }
 
 func TestReplayBatchesConsumers(t *testing.T) {

@@ -42,13 +42,13 @@ const (
 // and the owned-sessions watch (Sessions.WatchOwned). A node started while
 // NATS is slow or a stream elects a leader then starts once it answers,
 // instead of failing on the first request nobody answered. The log's reads
-// that a CONNECT waits on go through it too: opening the log stream, its
-// info, a reader's or replay's consumer create, and a tenant's last message.
-// A CONNECT that comes while the log elects a leader then gets its CONNACK
-// once the new leader answers, instead of waiting out the whole opTimeout
-// on a request the old one dropped. Any other error
-// (a missing stream or bucket, a config JetStream refuses, any other API
-// error) ends it at once. A request NATS permissions deny gets no answer at
+// that a CONNECT or a SUBSCRIBE waits on go through it too: opening the log
+// stream, its info, a reader's or replay's consumer create, a shared group's
+// durable consumer create, and a tenant's last message. A CONNECT that comes
+// while the log elects a leader then gets its CONNACK once the new leader
+// answers, instead of waiting out the whole opTimeout on a request the old
+// one dropped. Any other error (a missing stream or bucket, a config
+// JetStream refuses, any other API error) ends it at once. A request NATS permissions deny gets no answer at
 // all, so it is retried until ctx ends.
 func retryUnanswered(ctx context.Context, fn func(context.Context) error) error {
 	attempt := retryAttempt
