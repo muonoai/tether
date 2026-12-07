@@ -95,6 +95,10 @@ func (e *Extension) validateProduct() error {
 		return fmt.Errorf("tether: audit config: %w", err)
 	}
 
+	if err := e.config.ClaimCheck.Validate(e.config.Cluster.Enabled); err != nil {
+		return fmt.Errorf("tether: claim_check config: %w", err)
+	}
+
 	return nil
 }
 

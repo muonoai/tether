@@ -29,6 +29,7 @@ import (
 	"github.com/xraph/grove"
 	"github.com/xraph/keysmith"
 	keysmithext "github.com/xraph/keysmith/extension"
+	"github.com/xraph/trove"
 	"github.com/xraph/vessel"
 	"github.com/xraph/warden"
 	wardenplugin "github.com/xraph/warden/plugin"
@@ -92,6 +93,7 @@ type Extension struct {
 
 	// Set by options.
 	store               store.Store
+	trove               *trove.Trove
 	adminMiddleware     []forge.Middleware
 	insecureAdminRoutes bool
 	insecureDashboard   bool
@@ -138,13 +140,13 @@ func New(opts ...Option) *Extension {
 		ksPlugin:      events.NewKeysmithPlugin(),
 		wdPlugin:      events.NewWardenPlugin(nil),
 	}
-	// grove, ledger and chronicle are optional: forge skips a dependency
-	// that is not registered. When the grove extension is there it
-	// registers first, so its database and migration registry exist when
-	// Register looks for them. Ledger and chronicle start before Tether and
-	// stop after it, so the meter's last window and the audit drain reach
-	// them.
-	e.SetDependencies([]string{"grove", "keysmith", "warden", "ledger", "chronicle"})
+	// grove, ledger, chronicle and trove are optional: forge skips a
+	// dependency that is not registered. When the grove extension is there
+	// it registers first, so its database and migration registry exist when
+	// Register looks for them. Ledger, chronicle and trove start before
+	// Tether and stop after it, so the meter's last window, the audit drain
+	// and the claim-check's last fetches reach them.
+	e.SetDependencies([]string{"grove", "keysmith", "warden", "ledger", "chronicle", "trove"})
 
 	for _, opt := range opts {
 		opt(e)
@@ -267,6 +269,11 @@ func (e *Extension) Start(ctx context.Context) error {
 		return err
 	}
 
+	claims, err := e.newClaims(ctx)
+	if err != nil {
+		return err
+	}
+
 	st, err := e.openStore(ctx)
 	if err != nil {
 		return err
@@ -311,6 +318,10 @@ func (e *Extension) Start(ctx context.Context) error {
 		Cluster: cl.brokerDeps(),
 	}
 	prod.brokerDeps(&deps)
+
+	if deps.Cluster != nil {
+		deps.Cluster.Claims = claims
+	}
 
 	b, err := broker.New(e.config.Broker, deps)
 	if err != nil {

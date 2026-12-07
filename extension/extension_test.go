@@ -344,7 +344,7 @@ func TestExtensionBootsWithKeysmithAndWarden(t *testing.T) {
 	assert.NotNil(t, e.ext.Services())
 	// ledger and chronicle are optional, like grove: Forge skips them when
 	// they are not registered, as here.
-	assert.Equal(t, []string{"grove", "keysmith", "warden", "ledger", "chronicle"}, e.ext.Dependencies())
+	assert.Equal(t, []string{"grove", "keysmith", "warden", "ledger", "chronicle", "trove"}, e.ext.Dependencies())
 }
 
 // Revoking a device through REST fires the keysmith plugin, whose reactor
