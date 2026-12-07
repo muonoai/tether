@@ -608,16 +608,25 @@ func (l *Load) leaderMark(ctx context.Context, h *loadHandles) (uint64, error) {
 	}
 }
 
+// drain receives from ch until it is closed. It is the empty-bodied
+// "for range ch {}" written so that no revive version reads it as an empty
+// block: v1.15 (golangci-lint v2.12.2, which CI runs) does, later ones don't,
+// and a nolint directive for it is then reported as unused.
+func drain[T any](ch <-chan T) {
+	for {
+		if _, ok := <-ch; !ok {
+			return
+		}
+	}
+}
+
 // stopKVWatcher stops w without blocking the caller, and drains it so the
 // subscription can finish closing. nats.go's KV watcher delivers on a channel
 // from the subscription's goroutine, which blocks on a full channel nobody
 // reads and then never runs the close that ends Updates. The stop also deletes
 // the watcher's consumer, a request that waits while NATS is unreachable.
 func stopKVWatcher(w jetstream.KeyWatcher, logger *slog.Logger) {
-	go func() {
-		for range w.Updates() { //nolint:revive // draining
-		}
-	}()
+	go drain(w.Updates())
 
 	go func() {
 		if err := w.Stop(); err != nil {

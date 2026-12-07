@@ -498,10 +498,7 @@ func (r *Retained) leaderMark(ctx context.Context, h *retainedHandles, filters [
 // reads and then never runs the close that ends Updates. The stop also deletes
 // the watcher's consumer, a request that waits while NATS is unreachable.
 func (r *Retained) stopWatcher(w jetstream.KeyWatcher) {
-	go func() {
-		for range w.Updates() { //nolint:revive // draining
-		}
-	}()
+	go drain(w.Updates())
 
 	go func() {
 		if err := w.Stop(); err != nil {
