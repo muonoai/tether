@@ -422,7 +422,12 @@ func TestTenantScopedIntentsRefuseWithoutTenantID(t *testing.T) {
 	m, err := loader.Load(bytes.NewReader(manifestYAML), "tether/contract/manifest.yaml")
 	require.NoError(t, err)
 
-	open := map[string]bool{"session.info": true, "overview.stats": true, "tenants.list": true, "tenants.create": true}
+	// overview.stats and rates.get without a tenantId are an operator's
+	// totals (sums, never rows), and nodes.list names no tenant at all.
+	open := map[string]bool{
+		"session.info": true, "overview.stats": true, "rates.get": true, "nodes.list": true,
+		"tenants.list": true, "tenants.create": true,
+	}
 	denied := 0
 
 	for _, in := range m.Intents {
@@ -439,7 +444,7 @@ func TestTenantScopedIntentsRefuseWithoutTenantID(t *testing.T) {
 		requireCode(t, dashcontract.CodePermissionDenied, derr)
 	}
 
-	assert.Equal(t, 20, denied)
+	assert.Equal(t, 23, denied)
 
 	// An empty string is no tenant either.
 	_, err = h.query("devices.list", map[string]any{"tenantId": ""})
@@ -711,6 +716,20 @@ func TestBrokerIntentsAreUnavailableWhileStopped(t *testing.T) {
 	requireCode(t, dashcontract.CodeUnavailable, err)
 
 	_, err = h.query("retained.list", map[string]any{"tenantId": tid})
+	requireCode(t, dashcontract.CodeUnavailable, err)
+
+	for intent, in := range map[string]map[string]any{
+		"retained.get":       {"tenantId": tid, "topic": "a/b"},
+		"subscriptions.list": {"tenantId": tid},
+		"quotas.get":         {"tenantId": tid},
+		"rates.get":          {"tenantId": tid},
+		"nodes.list":         {},
+	} {
+		_, err = h.query(intent, in)
+		requireCode(t, dashcontract.CodeUnavailable, err)
+	}
+
+	_, err = h.query("rates.get", map[string]any{})
 	requireCode(t, dashcontract.CodeUnavailable, err)
 
 	for intent, in := range map[string]map[string]any{

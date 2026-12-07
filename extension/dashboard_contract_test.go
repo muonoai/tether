@@ -105,6 +105,7 @@ func TestDashboardDiscoveryPublishesTetherContract(t *testing.T) {
 	assert.ElementsMatch(t, []string{
 		"session.info", "overview.stats", "tenants.list", "tenants.get", "devices.list",
 		"devices.get", "roles.list", "roles.topics.get", "clients.list", "retained.list",
+		"retained.get", "subscriptions.list", "quotas.get", "rates.get", "nodes.list",
 		"tenants.create", "tenants.update", "tenants.delete",
 		"devices.provision", "devices.rotate", "devices.revoke",
 		"devices.delete", "devices.roles.set", "roles.create", "roles.delete", "roles.topics.set",
