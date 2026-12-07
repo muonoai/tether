@@ -111,7 +111,7 @@ func TestTenantUserCannotReachAnotherTenant(t *testing.T) {
 	h.asAcmeMember()
 
 	intents := manifestIntents(t)
-	require.Len(t, intents, 24)
+	require.Len(t, intents, 29)
 
 	for _, in := range intents {
 		out, err := h.dispatch(dashcontract.Kind(in.kind), in.name, f.aimedAt())
@@ -217,9 +217,20 @@ func TestTenantUserWorksInItsOwnTenant(t *testing.T) {
 	h.mustCommand("roles.create", map[string]any{"slug": "reader", "subscribe": []string{"x/#"}})
 	assert.Len(t, h.mustQuery("roles.list", map[string]any{})["items"], 1)
 	assert.Equal(t, []any{}, h.mustQuery("clients.list", map[string]any{})["items"])
+	assert.Equal(t, []any{}, h.mustQuery("subscriptions.list", map[string]any{})["items"])
+	assert.Equal(t, acme, h.mustQuery("quotas.get", map[string]any{})["tenantId"])
+
+	// rates.get without a tenantId is the caller's tenant, never the cell.
+	rates := h.mustQuery("rates.get", map[string]any{})
+	assert.Equal(t, "tenant", rates["scope"])
+	assert.Equal(t, acme, rates["tenantId"])
+
+	// The node list spans every tenant, so it is the operators'.
+	_, err := h.query("nodes.list", map[string]any{})
+	requireCode(t, dashcontract.CodePermissionDenied, err)
 
 	// The tenant itself is the operators' to change.
-	_, err := h.command("tenants.update", map[string]any{"tenantId": acme, "name": "Mine now"})
+	_, err = h.command("tenants.update", map[string]any{"tenantId": acme, "name": "Mine now"})
 	requireCode(t, dashcontract.CodePermissionDenied, err)
 
 	_, err = h.command("tenants.delete", map[string]any{"tenantId": acme})

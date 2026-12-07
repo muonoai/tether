@@ -104,10 +104,7 @@ func (lt *Limiter) AllowMessage(tenantID string, l tenant.Limits) bool {
 		return true
 	}
 
-	burst := l.Burst
-	if burst <= 0 {
-		burst = max(1, int(math.Ceil(l.MessagesPerSecond)))
-	}
+	burst := Burst(l)
 
 	lt.mu.Lock()
 
@@ -133,6 +130,21 @@ func (lt *Limiter) AllowMessage(tenantID string, l tenant.Limits) bool {
 	lt.mu.Unlock()
 
 	return b.lim.Allow()
+}
+
+// Burst is the burst AllowMessage gives a tenant with limits l before its
+// share scales it: l.Burst, or MessagesPerSecond rounded up and at least one
+// when l.Burst is zero or less. It is 0 when l sets no rate, which is no
+// limit at all.
+func Burst(l tenant.Limits) int {
+	switch {
+	case l.MessagesPerSecond <= 0:
+		return 0
+	case l.Burst > 0:
+		return l.Burst
+	}
+
+	return max(1, int(math.Ceil(l.MessagesPerSecond)))
 }
 
 // AcquireConnection takes a connection slot for tenantID and reports whether
