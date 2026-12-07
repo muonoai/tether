@@ -12,6 +12,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"github.com/xraph/trove"
+	"github.com/xraph/trove/driver"
 	"github.com/xraph/trove/drivers/memdriver"
 
 	"github.com/muonoai/tether"
@@ -180,4 +181,36 @@ func TestClaimCheckConfigValidate(t *testing.T) {
 			require.Error(t, err, tc.name)
 		}
 	}
+}
+
+// noCreate is a store whose role may use buckets but not create them, the way
+// S3 answers a CreateBucket without s3:CreateBucket: access denied, whether or
+// not the bucket is there.
+type noCreate struct{ *memdriver.MemDriver }
+
+func (noCreate) CreateBucket(context.Context, string, ...driver.BucketOption) error {
+	return trove.ErrPermissionDenied
+}
+
+// A bucket the role can't create but can list is fine. One it can't create
+// and that isn't there fails Start, naming the bucket.
+func TestClaimBucketWithoutCreate(t *testing.T) {
+	mem := memdriver.New()
+	require.NoError(t, mem.Open(t.Context(), "mem://"))
+
+	tr, err := trove.Open(noCreate{mem})
+	require.NoError(t, err)
+
+	t.Cleanup(func() { _ = tr.Close(context.Background()) })
+
+	s, err := newTroveClaims(tr, ClaimCheckConfig{Enabled: true, DisableEncryption: true, Bucket: "made-by-ops"})
+	require.NoError(t, err)
+
+	err = s.ensureBucket(t.Context())
+	require.ErrorIs(t, err, trove.ErrPermissionDenied)
+	require.Contains(t, err.Error(), `"made-by-ops"`)
+
+	require.NoError(t, mem.CreateBucket(t.Context(), "made-by-ops"))
+	require.NoError(t, s.ensureBucket(t.Context()))
+	require.NoError(t, s.Put(t.Context(), "ttnt_a", "ret/ttnt_a/R", []byte("p")))
 }

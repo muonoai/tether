@@ -162,8 +162,8 @@ func (e *Extension) newClaims(ctx context.Context) (*broker.Claims, error) {
 		return nil, err
 	}
 
-	if err := t.CreateBucket(ctx, store.bucket); err != nil && !errors.Is(err, trove.ErrBucketExists) {
-		return nil, fmt.Errorf("tether: claim-check bucket %q: %w", store.bucket, err)
+	if err := store.ensureBucket(ctx); err != nil {
+		return nil, err
 	}
 
 	return &broker.Claims{
@@ -209,6 +209,23 @@ func newTroveClaims(t *trove.Trove, cfg ClaimCheckConfig) (*troveClaims, error) 
 	}
 
 	return s, nil
+}
+
+// ensureBucket creates the bucket, or makes sure it is there and readable. An
+// S3 role that may use a bucket but not create one gets access denied from
+// CreateBucket even when the bucket exists, so a refused create falls back to
+// listing one key, which is what the sweeper needs anyway.
+func (s *troveClaims) ensureBucket(ctx context.Context) error {
+	err := s.t.CreateBucket(ctx, s.bucket)
+	if err == nil || errors.Is(err, trove.ErrBucketExists) {
+		return nil
+	}
+
+	if _, lerr := s.t.List(ctx, s.bucket, driver.WithMaxKeys(1)); lerr != nil {
+		return fmt.Errorf("tether: claim-check bucket %q: create: %w; list: %w", s.bucket, err, lerr)
+	}
+
+	return nil
 }
 
 // claimTenantKey carries the tenant ID to tenantKeys through the context
