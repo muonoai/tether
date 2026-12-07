@@ -152,6 +152,9 @@ tether:
   #   pull_heartbeat: 2s   # log readers and the control bus: a lost pull costs about twice this
   #   load_interval: 2s    # how often a node reports its tenants' usage to the cell; at most lease/3
   #   no_discovery: false  # only for a node behind a proxy
+  #   split_sessions: false # keep each session's cursor and subscriptions off its
+  #                         # ownership key; every node reads both layouts, but turn it
+  #                         # on only once no node runs a release older than this one
 
   # Send each tenant's usage to Ledger, under the tenant's app_id and
   # external_id. Turning it on makes the binary run Ledger on the database

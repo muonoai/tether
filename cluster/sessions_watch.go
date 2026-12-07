@@ -14,11 +14,13 @@ import (
 	"github.com/muonoai/tether"
 )
 
-// WatchOwned watches the whole sessions bucket and calls fn when a session that
-// nodeID owned is no longer its: another node took it over (the owner or the
-// epoch changed), or the key was deleted, purged or expired (JetStream reports
-// an expiry as a purge with the reason MaxAge, and fn sees deleted == true).
-// For a takeover rec is the new record, for a removal rec is nil.
+// WatchOwned watches every session key of the bucket and calls fn when a
+// session that nodeID owned is no longer its: another node took it over (the
+// owner or the epoch changed), or the key was deleted, purged or expired
+// (JetStream reports an expiry as a purge with the reason MaxAge, and fn sees
+// deleted == true). For a takeover rec is the new record, for a removal rec is
+// nil. It does not read the state keys of the split layout (ownershipFilter):
+// they change with every flush and never say who owns a session.
 //
 // The watcher learns which sessions nodeID owns from this Sessions' own
 // successful Acquire, Update and Expire calls and from what the watch itself
@@ -92,7 +94,7 @@ func (s *Sessions) WatchOwned(ctx context.Context, nodeID string, fn func(tenant
 	err = retryUnanswered(ctx, func(context.Context) error {
 		var werr error
 
-		kw, werr = h.kv.WatchAll(wctx)
+		kw, werr = h.kv.Watch(wctx, ownershipFilter)
 
 		return werr
 	})
@@ -175,8 +177,10 @@ type ownedWatch struct {
 	beforeRestart func()
 
 	// decoded counts the records the watch decoded, so tests can tell the
-	// pre-check in consume skipped the rest.
-	decoded atomic.Uint64
+	// pre-check in consume skipped the rest. consumed counts every entry it
+	// read, so tests can tell which writes never reached it.
+	decoded  atomic.Uint64
+	consumed atomic.Uint64
 }
 
 // begin marks a write on key as in flight.
@@ -368,7 +372,7 @@ func (w *ownedWatch) restart(ctx context.Context) (jetstream.KeyWatcher, bool) {
 			w.resync = make(map[string]struct{})
 			w.mu.Unlock()
 
-			kw, err = h.kv.WatchAll(ctx)
+			kw, err = h.kv.Watch(ctx, ownershipFilter)
 		}
 
 		if err == nil {
@@ -429,6 +433,8 @@ func (w *ownedWatch) endFirstPass() {
 // to own, so a put that evaluate would do nothing with is dropped before its
 // record is decoded (skippable). Deletes and purges carry no record.
 func (w *ownedWatch) consume(e jetstream.KeyValueEntry) {
+	w.consumed.Add(1)
+
 	ev := watchEvent{key: e.Key(), rev: e.Revision(), deleted: e.Operation() != jetstream.KeyValuePut}
 
 	w.mu.Lock()
