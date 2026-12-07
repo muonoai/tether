@@ -387,6 +387,31 @@ The broker never waits on Chronicle. Events go on a queue of 10,000 and four wri
 
 Four metrics come with these parts, none with a tenant label: `forge_tether_metering_errors_total` (deltas Ledger didn't take and tenants the meter couldn't look up; a deleted tenant's leftover usage is dropped and logged once, not counted), `forge_tether_entitlement_checks_total{result}` with `allowed`, `denied` or `error`, `forge_tether_audit_dropped_total` and `forge_tether_audit_failures_total`.
 
+## Per-tenant limits and secrets in Vault
+
+A tenant's limits live on its record, and you set them with `PATCH /v1/tenants/:id`. When you want to change one tenant's limits without touching its plan, or keep a secret for one tenant (storage credentials, say), turn on `tenant_config` and keep them in [Vault](https://github.com/xraph/vault):
+
+```yaml
+extensions:
+  tether:
+    tenant_config:
+      enabled: true
+```
+
+Register Vault's extension (`github.com/xraph/vault/extension`) in your app, or Start fails with `ErrVaultRequired`. Mind you, Vault's extension doesn't create its own tables, so on a fresh SQL database build its store, call `Migrate` and pass it in with `WithStore`. The binary doesn't run Vault yet.
+
+Then set an override with `PUT /tether/v1/tenants/:id/limits/override`:
+
+```json
+{"max_connections": 50, "max_session_expiry": "24h"}
+```
+
+A field you set wins over the stored one, zero included, so an override can lift a cap as well as lower it. A field you leave out keeps the stored value. `GET /v1/tenants/:id/limits` shows the stored limits, the override and what the broker enforces, and `DELETE .../limits/override` removes it. Live connections take the change at once, on every node of a cell.
+
+The override is the tenant's own value of the `tether.limits` config entry in Vault, under the tenant's `external_id`, so you can edit it in Vault's dashboard too. The app-level value of that entry applies to every tenant without one of its own. A change made in Vault directly reaches new connections within 30 seconds and live ones at the next refresh (also 30 seconds). A value that doesn't parse is ignored and the last good one stays.
+
+Vault is never read per message. The broker reads a tenant's overrides at CONNECT from a cache, and only the first CONNECT after a change waits on Vault, two seconds at most. If Vault is down, tenants keep the last value read, and a tenant Tether never read connects on its stored limits. Other parts of your app can read a tenant's config and secrets from the same cache, through `Extension.TenantConfig()`. Secrets are a tenant's own: there's no app-level fallback, so one tenant never sees another's.
+
 ## Configuration
 
 The binary reads `--config <path>`, or `./tether.yaml` when that exists, and the defaults when it doesn't. A key you leave out keeps its default. [`tether.example.yaml`](tether.example.yaml) lists every key with a comment, and a test checks that it matches the defaults.
@@ -435,6 +460,7 @@ tether:
 | `tether.metering` | off | Send each tenant's usage to Ledger every `interval` (`60s`), under the keys in `features`. See [Billing and audit](#billing-and-audit) |
 | `tether.entitlements` | off | Refuse and disconnect, with 0x97, a tenant whose plan lacks one of `features` (`[tether.access]`), and answer its HTTP publishes with 403. Also `interval` (`60s`), `check_timeout` (`2s`) and `fail_open` (`10m`) |
 | `tether.audit` | off | Record the audit trail in Chronicle. Also `events` (every kind), `queue_size` (`10000`), `writers` (`4`) and `deny_window` (`1m`) |
+| `tether.tenant_config` | off | Per-tenant limit overrides and secrets in Vault. Also `cache_ttl` (`30s`), `retry_after` (`5s`), `timeout` (`2s`) and `refresh_interval` (`30s`). Library only for now. See [Per-tenant limits and secrets in Vault](#per-tenant-limits-and-secrets-in-vault) |
 
 Environment variables aren't a config source, with three exceptions. `TETHER_ADMIN_TOKEN` is read from the environment and never from the file, so the secret stays out of anything you commit. `TETHER_DATABASE_DSN` sets `server.database.dsn` and beats the file. `TETHER_NODE_ID` sets `tether.cluster.node_id`, and `--node-id` beats it. The `dashboard:` section of the same file belongs to the Forge dashboard.
 

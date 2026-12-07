@@ -6,6 +6,7 @@ import (
 	"github.com/muonoai/tether/broker"
 	"github.com/muonoai/tether/cluster"
 	"github.com/muonoai/tether/metering"
+	"github.com/muonoai/tether/tenantcfg"
 )
 
 // DefaultBasePath is where the REST API mounts when the config names no
@@ -79,6 +80,16 @@ type Config struct {
 	// the same thing.
 	Audit audit.Config `json:"audit" yaml:"audit"`
 
+	// TenantConfig keeps per-tenant limit overrides and secrets in vault:
+	// the broker enforces a tenant's stored limits with its overrides on
+	// top, read at CONNECT from a cache and refreshed every 30 s, never per
+	// message. Off while tenant_config.enabled is false, the default, and
+	// then the stored limits are all there is. On, Start needs vault's
+	// extension in the app (ErrVaultRequired), or a store passed with
+	// WithTenantConfigStore. See tenantcfg.Config for the keys.
+	// WithTenantConfig sets the same thing.
+	TenantConfig tenantcfg.Config `json:"tenant_config" yaml:"tenant_config"`
+
 	// RequireConfig makes Register fail when the app's config has no
 	// tether section.
 	RequireConfig bool `json:"-" yaml:"-"`
@@ -87,7 +98,8 @@ type Config struct {
 // DefaultConfig returns the base path "/tether", broker.DefaultConfig (TCP on
 // :1883, 1 MiB packets, 7 day session cap, 1 KiB topics),
 // cluster.DefaultConfig (off), and metering, entitlements and audit at their
-// packages' defaults (all off).
+// packages' defaults (all off), and tenant config at tenantcfg.DefaultConfig
+// (off).
 func DefaultConfig() Config {
 	return Config{
 		BasePath:     DefaultBasePath,
@@ -96,5 +108,6 @@ func DefaultConfig() Config {
 		Metering:     metering.DefaultConfig(),
 		Entitlements: metering.DefaultEntitlementConfig(),
 		Audit:        audit.DefaultConfig(),
+		TenantConfig: tenantcfg.DefaultConfig(),
 	}
 }
