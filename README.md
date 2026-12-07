@@ -125,7 +125,7 @@ Tether listens to Keysmith and Warden, so the changes you make reach live connec
 | Disable a tenant | Every connection of that tenant is closed |
 | Change a tenant's limits | Applied from the next message |
 
-Limits live on the tenant, under `limits`: `max_connections`, `messages_per_second`, `burst`, `max_session_expiry` and `max_sessions`. Zero means unlimited (for the session expiry, the broker's default), and in JSON the session expiry is a duration in nanoseconds. `max_sessions` counts open connections plus the sessions persistent clients left behind, so one tenant can't fill the node with offline sessions, though a device coming back to its own session is never refused by it. In a cell the connection and rate limits cover the whole cell. `max_connections` counts the connections the other nodes report, and each node spends a share of the tenant's message rate that follows where its connections are, rebalanced every 10 seconds, so a burst can run a little over while the shares catch up. `max_sessions` stays per node. A tenant's `max_session_expiry` can only lower the broker's cap: a 5.0 client that asks for more is told the shorter value in its CONNACK, and a 3.1.1 persistent session simply gets the cap.
+Limits live on the tenant, under `limits`: `max_connections`, `messages_per_second`, `burst`, `max_session_expiry`, `max_sessions` and `claim_threshold` (see [Large payloads](#large-payloads)). Zero means unlimited (for the session expiry, the broker's default), and in JSON the session expiry is a duration in nanoseconds. `max_sessions` counts open connections plus the sessions persistent clients left behind, so one tenant can't fill the node with offline sessions, though a device coming back to its own session is never refused by it. In a cell the connection and rate limits cover the whole cell. `max_connections` counts the connections the other nodes report, and each node spends a share of the tenant's message rate that follows where its connections are, rebalanced every 10 seconds, so a burst can run a little over while the shares catch up. `max_sessions` stays per node. A tenant's `max_session_expiry` can only lower the broker's cap: a 5.0 client that asks for more is told the shorter value in its CONNACK, and a 3.1.1 persistent session simply gets the cap.
 
 ## Users and apps over JWT
 
@@ -301,6 +301,23 @@ A node that can't renew its lease for half of it fences itself: it drops its cli
 
 Cell-wide limits come from a load report each node publishes every `load_interval` (2 s, at most a third of the lease). A node that stops cleanly takes its report down on the way out, so its devices can reconnect to the others straight away, and one that dies drops out after three intervals. Nodes from before this release publish no report. While you upgrade a cell node by node, the connections on the old ones don't count against the cell's limits until they're upgraded too.
 
+### Large payloads
+
+A big payload doesn't have to go through JetStream. Turn on the claim-check and a QoS 1 or 2 message, or a retained one, whose payload is over 512 KiB goes to object storage through [Trove](https://github.com/xraph/trove) instead. The log and the retained bucket keep a small reference, and the node that delivers the message fetches the bytes back first, so your subscribers never see the difference. You need a Trove in the app (register trove's extension, or pass `WithTrove`), and every node needs the same encryption key:
+
+```yaml
+tether:
+  claim_check:
+    enabled: true
+    threshold: 524288        # bytes; a tenant's limits.claim_threshold beats it
+    bucket: tether-claims
+    encryption_key: "..."    # openssl rand -base64 32
+```
+
+Payloads are compressed with zstd and sealed with AES-256-GCM under a key derived for each tenant, and every object key carries its tenant, so a node won't fetch one tenant's object for another tenant's message. If a fetch fails, nothing is acked: a persistent session goes back to replaying from just before that message and tries again, a shared group hands the message back for later, and a retained message is fetched again in the background. A session that keeps no state (clean start) misses the message, as it would if its node couldn't deliver it at all. Log payloads stay as long as the log can hand out their reference, so once a whole hour of them is older than `log_max_age` plus two hours, the cell deletes it. Retained payloads go once no retained message points at them.
+
+The claim-check keeps large payloads off the log and out of the retained bucket, but it doesn't raise `max_packet_size` past what NATS carries, because a QoS 0 message still travels whole. The binary can't turn it on yet either: it has no Trove to hand the extension.
+
 ### PostgreSQL for a cell across hosts
 
 By default the binary keeps tenants, devices, keys and roles in a SQLite file. That's fine for one node, or for a cell on one machine. Once the nodes live on different hosts they need a database they can all reach, so switch the driver and give every node the same PostgreSQL:
@@ -445,6 +462,7 @@ In your own app the `tether:` block goes under `extensions.tether` (or a top-lev
 Everything in [Why Tether?](#why-tether) works on one node and in a cell. What isn't there yet:
 
 - More than one cell. A cell is one NATS deployment; spreading tenants over several cells comes later.
+- The claim-check in the binary. It works through the Forge extension in your own app, but the binary doesn't build a Trove yet.
 - `max_sessions` across a cell. Connection and rate limits already cover the whole cell, but `max_sessions` still counts per node.
 - Per-tenant caps on retained messages and subscriptions. A tenant can hold as many of either as its devices' grants allow, bounded only by the packet and topic limits.
 - A cell view in the dashboard. `overview.stats` reports one node at a time, and there's no page yet for the cell's nodes, its live rates or how much of its quota a tenant is using.
