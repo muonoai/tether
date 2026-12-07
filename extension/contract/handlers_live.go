@@ -79,8 +79,9 @@ func retainedGetHandler(sp ServicesProvider) handlerFunc[RetainedRef, RetainedMe
 	}
 }
 
-// quotasGetHandler is quotas.get: the tenant's limits and its use of each,
-// counted the way the broker enforces them.
+// quotasGetHandler is quotas.get: the tenant's limits as the broker enforces
+// them (vault's overrides included) and its use of each, counted the way the
+// broker counts it.
 func quotasGetHandler(sp ServicesProvider) handlerFunc[TenantRef, Quota] {
 	return func(ctx context.Context, in TenantRef, _ dashcontract.Principal) (Quota, error) {
 		s, err := services(sp)
@@ -101,15 +102,18 @@ func quotasGetHandler(sp ServicesProvider) handlerFunc[TenantRef, Quota] {
 			return Quota{}, err
 		}
 
+		// The limits the broker enforces: the stored ones with the tenant's
+		// overrides from its per-tenant config on top.
+		lim := s.Tenants.Effective(ctx, t).Limits
 		tid := t.ID.String()
 		local := s.Broker.Stats(tid)
 
 		return Quota{
 			TenantID:             tid,
 			NodeID:               s.Broker.NodeID(),
-			Limits:               fromLimits(t.Limits),
-			Burst:                limits.Burst(t.Limits),
-			SessionExpirySeconds: s.Broker.SessionExpiryCap(t.Limits),
+			Limits:               fromLimits(lim),
+			Burst:                limits.Burst(lim),
+			SessionExpirySeconds: s.Broker.SessionExpiryCap(lim),
 			Connections:          local.Connected + s.Broker.RemoteConnections(tid),
 			Sessions:             local.Sessions,
 			MessagesInPerSec:     s.Broker.TenantRates(tid).MessagesInPerSec,

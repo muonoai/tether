@@ -2,6 +2,7 @@ package extension_test
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -13,6 +14,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/xraph/forge"
+	dashcontract "github.com/xraph/forge/extensions/dashboard/contract"
+	"github.com/xraph/forge/extensions/dashboard/contract/dispatcher"
 	keysmithext "github.com/xraph/keysmith/extension"
 	"github.com/xraph/vault"
 	"github.com/xraph/vault/configmgr"
@@ -267,4 +270,39 @@ func newServer(t *testing.T, app forge.App) *httptest.Server {
 	t.Cleanup(srv.Close)
 
 	return srv
+}
+
+// The dashboard's quotas.get shows the limits the broker enforces, the
+// vault override on top of the stored ones, not the stored ones alone.
+func TestQuotasShowTheOverride(t *testing.T) {
+	e := startWithVault(t, extension.WithInsecureDashboard())
+	tid := e.tenant()
+
+	disp := dispatcher.New(nil)
+	require.NoError(t, e.ext.RegisterContractContributor(disp, dashcontract.NewRegistry(), dashcontract.NewWardenRegistry()))
+
+	quota := func() map[string]any {
+		t.Helper()
+
+		out, _, err := disp.Dispatch(t.Context(), dashcontract.Request{
+			Envelope: "v1", Kind: dashcontract.KindQuery, Contributor: "tether", Intent: "quotas.get", IntentVersion: 1,
+			Payload: json.RawMessage(`{"tenantId":"` + tid + `"}`),
+		}, dashcontract.Principal{})
+		require.NoError(t, err)
+
+		var q map[string]any
+		require.NoError(t, json.Unmarshal(out, &q))
+
+		lim, _ := q["limits"].(map[string]any)
+
+		return lim
+	}
+
+	assert.InDelta(t, 0, quota()["maxConnections"], 0, "no stored connection limit (0 is none)")
+
+	e.do(http.MethodPut, e.base+"/v1/tenants/"+tid+"/limits/override", map[string]any{"max_connections": 2}, http.StatusOK)
+	assert.InDelta(t, 2, quota()["maxConnections"], 0, "the override is what the broker enforces")
+
+	e.do(http.MethodDelete, e.base+"/v1/tenants/"+tid+"/limits/override", nil, http.StatusNoContent)
+	assert.InDelta(t, 0, quota()["maxConnections"], 0, "the stored limit (none) is back")
 }
