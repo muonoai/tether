@@ -1113,6 +1113,19 @@ func windowCell(t *testing.T, nodes int, maxInflight uint16) (*testCell, string)
 	return c, t1.ID.String()
 }
 
+// waitReaderCaught waits until b's log reader has handed over everything
+// appended so far. A replay only covers what the reader has passed when the
+// session reconnects; past that the session goes live, so a test that needs
+// a backlog to come through the replay waits for this first. On a slow
+// runner the reader can be hundreds of large messages behind the PUBACKs.
+func waitReaderCaught(t *testing.T, b *Broker) {
+	t.Helper()
+
+	eventuallyWithin(t, logWait, "the log reader to catch up", func() bool {
+		return b.cluster.logDelivered.Load() >= b.cluster.appends.Load()
+	})
+}
+
 // waitLive waits until the session is live again with no pin and its cursor
 // has reached at least seq.
 func waitLive(t *testing.T, b *Broker, nsID string, seq uint64) {
@@ -1340,6 +1353,8 @@ func TestStalledReplayDoesNotHoldOthers(t *testing.T) {
 		require.Equal(t, byte(0), publishQ(t, pub, "big/y", strconv.Itoa(i), 1))
 	}
 
+	waitReaderCaught(t, a)
+
 	// The stalled client's replay starts first and fills its socket.
 	stalled := dialRawStalled(t, c.addr(0), "stall", slowSess)
 	require.True(t, stalled.ack(t).SessionPresent)
@@ -1488,6 +1503,8 @@ func handoverDuringStalledReplay(t *testing.T, noisy bool) {
 	for i := range total {
 		require.Equal(t, byte(0), publishQ(t, pub, "hb/x", strconv.Itoa(i)+":"+big, 1))
 	}
+
+	waitReaderCaught(t, a)
 
 	stalled := dialRawStalled(t, c.addr(0), "hand", newRawSession())
 	require.True(t, stalled.ack(t).SessionPresent)
