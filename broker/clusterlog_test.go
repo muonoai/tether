@@ -1642,6 +1642,16 @@ func TestPublishTooLargeForCellRefused(t *testing.T) {
 		CleanStart: false, KeepAlive: 30, Properties: &paho.ConnectProperties{SessionExpiryInterval: &expiry},
 		WillMessage: &paho.WillMessage{Topic: "w", QoS: 1, Payload: []byte(strings.Repeat("w", 60000))},
 	})
+
+	if c.nodes[0].cluster.Config.SplitSessions {
+		// The split layout keeps the will on the session key and the
+		// subscriptions on the state key, so neither is over the limit.
+		require.NoError(t, err)
+		require.Equal(t, byte(0), ca.ReasonCode)
+
+		return
+	}
+
 	require.Error(t, err)
 	require.NotNil(t, ca)
 	require.Equal(t, byte(0x95), ca.ReasonCode)
