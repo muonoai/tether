@@ -1,10 +1,12 @@
 package cluster
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/nats-io/nats.go/jetstream"
@@ -171,6 +173,10 @@ type ownedWatch struct {
 	kw            jetstream.KeyWatcher
 	resync        map[string]struct{}
 	beforeRestart func()
+
+	// decoded counts the records the watch decoded, so tests can tell the
+	// pre-check in consume skipped the rest.
+	decoded atomic.Uint64
 }
 
 // begin marks a write on key as in flight.
@@ -418,18 +424,30 @@ func (w *ownedWatch) endFirstPass() {
 	w.mu.Unlock()
 }
 
+// consume accounts for one entry from the watch. Every node reads every write
+// in the cell, and most of them concern sessions it neither owns nor is about
+// to own, so a put that evaluate would do nothing with is dropped before its
+// record is decoded (skippable). Deletes and purges carry no record.
 func (w *ownedWatch) consume(e jetstream.KeyValueEntry) {
-	ev := watchEvent{key: e.Key(), rev: e.Revision()}
+	ev := watchEvent{key: e.Key(), rev: e.Revision(), deleted: e.Operation() != jetstream.KeyValuePut}
 
 	w.mu.Lock()
+
 	if w.resync != nil {
 		w.resync[ev.key] = struct{}{}
 	}
+
+	skip := !ev.deleted && w.skippable(ev.key, ev.rev, e.Value())
+
 	w.mu.Unlock()
 
-	if e.Operation() != jetstream.KeyValuePut {
-		ev.deleted = true
-	} else {
+	if skip {
+		return
+	}
+
+	if !ev.deleted {
+		w.decoded.Add(1)
+
 		rec, err := decodeSession(e.Value())
 		if err != nil {
 			w.s.c.logger.Warn("watch: skipping undecodable session record", "key", ev.key, "error", err)
@@ -441,6 +459,91 @@ func (w *ownedWatch) consume(e jetstream.KeyValueEntry) {
 	}
 
 	w.handle(ev)
+}
+
+// skippable reports whether evaluate, run now, would do nothing with a put of
+// data on key at rev, judged without decoding data. When the bytes cannot
+// prove it, the answer is false and the record is decoded. Callers hold w.mu.
+//
+// Deciding here rather than in handle adds nothing to the race consume already
+// has with a write's begin and end: a write that begins after this check would
+// park the event and then drop it, since the write's revision is newer.
+func (w *ownedWatch) skippable(key string, rev uint64, data []byte) bool {
+	// A write in flight parks the event for end, and a floor is cleared by the
+	// first event past it. Both are rare, so those are decoded.
+	if _, inFlight := w.flights[key]; inFlight {
+		return false
+	}
+
+	if _, floored := w.floors[key]; floored {
+		return false
+	}
+
+	if st, tracked := w.owned[key]; tracked {
+		// At or below the accounted revision is this node's own write,
+		// delivered after it returned. Anything newer may be a takeover.
+		return rev <= st.rev
+	}
+
+	// A key the node does not track matters only when its record names the
+	// node: a session it owned before the watch started, or its own write
+	// delivered before the write returned.
+	return otherOwner(data, w.nodeID)
+}
+
+// ownerHead is how every record Sessions writes starts. encoding/json writes a
+// struct's fields in declaration order, Owner is SessionRecord's first field
+// and has no omitempty, and node IDs only hold letters, digits, '-' and '_', so
+// they are never escaped. TestSessionRecordHead pins this.
+var ownerHead = []byte(`{"owner":"`)
+
+// otherOwner reports whether data provably decodes to a SessionRecord whose
+// Owner is not nodeID, or does not decode at all. It is false whenever it
+// cannot tell: a record that does not start with ownerHead (other spacing,
+// other field order), one with a backslash anywhere (an escaped owner, or a key
+// spelled with escapes), and one with a second key that could be "owner",
+// since encoding/json matches keys without regard to case and keeps the last
+// of duplicates.
+func otherOwner(data []byte, nodeID string) bool {
+	rest, ok := bytes.CutPrefix(data, ownerHead)
+	if !ok || bytes.IndexByte(rest, '\\') >= 0 {
+		return false
+	}
+
+	// With no escapes, the owner ends at the next quote and is what decodes.
+	end := bytes.IndexByte(rest, '"')
+	if end < 0 || string(rest[:end]) == nodeID {
+		return false
+	}
+
+	return !hasOwnerKey(rest[end+1:])
+}
+
+// hasOwnerKey reports whether b holds the quoted string "owner" in any mix of
+// case. With no escapes in b that is the only way to spell a key encoding/json
+// would match to Owner: no rune outside ASCII folds to one of its letters
+// (TestOwnerLettersFoldOnlyInASCII). It looks for the 'w' first, which a
+// typical record holds only a few of.
+func hasOwnerKey(b []byte) bool {
+	return ownerKeyAround(b, 'w') || ownerKeyAround(b, 'W')
+}
+
+func ownerKeyAround(b []byte, c byte) bool {
+	for from := 0; ; {
+		i := bytes.IndexByte(b[from:], c)
+		if i < 0 {
+			return false
+		}
+
+		i += from
+
+		if i >= 2 && i+4 < len(b) && b[i-2] == '"' && b[i-1]|0x20 == 'o' &&
+			b[i+1]|0x20 == 'n' && b[i+2]|0x20 == 'e' && b[i+3]|0x20 == 'r' && b[i+4] == '"' {
+			return true
+		}
+
+		from = i + 1
+	}
 }
 
 // deliver calls fn for every decision waiting, on this goroutine.
