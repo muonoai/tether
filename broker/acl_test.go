@@ -350,7 +350,7 @@ func TestACLCheckOfflineSession(t *testing.T) {
 	assert.True(t, h.OnACLCheck(cl, topic.Namespace(aNS, "t"), false), "own tenant read")
 	assert.True(t, h.OnACLCheck(cl, topic.Namespace(aNS, "$share/g/t"), false), "own tenant shared read")
 
-	assert.False(t, h.OnACLCheck(cl, topic.Namespace(aNS, "t"), true), "no write, even in its own tenant")
+	assert.False(t, h.aclCheck(cl, topic.Namespace(aNS, "t"), true), "no write, even in its own tenant")
 	assert.False(t, h.OnACLCheck(cl, topic.Namespace(bNS, "t"), false), "another tenant's name")
 	assert.False(t, h.OnACLCheck(cl, topic.Namespace(bNS, "$SYS/clients/connected"), false), "another tenant's $SYS")
 	assert.False(t, h.OnACLCheck(cl, "t", false), "a name outside every namespace")
@@ -378,7 +378,7 @@ func TestACLCheckTenantSys(t *testing.T) {
 
 	for _, name := range []string{"$SYS/#", "$SYS/clients/connected", "$SYS/+/count", "$share/g/$SYS/#"} {
 		assert.True(t, h.OnACLCheck(cl, topic.Namespace(aNS, name), false), name)
-		assert.False(t, h.OnACLCheck(cl, topic.Namespace(aNS, name), true), "write "+name)
+		assert.False(t, h.aclCheck(cl, topic.Namespace(aNS, name), true), "write "+name)
 	}
 
 	assert.False(t, h.OnACLCheck(cl, topic.Namespace(bNS, "$SYS/clients/connected"), false))

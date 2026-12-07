@@ -242,6 +242,14 @@ func (b *Broker) Start(ctx context.Context) error {
 	caps.MaximumPacketSize = b.cfg.MaxPacketSize
 	caps.MaximumInflight = b.cfg.MaxInflight
 
+	// Mochi builds every PUBACK, PUBREC, PUBREL and PUBCOMP from the
+	// properties of the packet it answers, so a publisher's user properties
+	// came back on its ack, and a QoS 1 PUBACK carried reason 0x01 (granted
+	// QoS 1), which is no PUBACK reason. With this an ack carries no
+	// properties but a refusal's reason string, and a success is the plain
+	// four bytes the cell's pipe writes.
+	caps.Compatibilities.NoInheritedPropertiesOnAck = true
+
 	if b.receiveMaximum > 0 {
 		caps.ReceiveMaximum = b.receiveMaximum
 	}
@@ -528,6 +536,11 @@ const disconnectWait = time.Second
 // disconnect sends cl a DISCONNECT with code and closes it, and returns
 // within about disconnectWait whatever the client does.
 //
+// Only a 5.0 client gets the DISCONNECT. In MQTT 3.1.1 the server never sends
+// one, and a strict client takes it as a protocol error, so a 3.1.1
+// connection is closed without a word. Mochi's DisconnectClient writes the
+// packet whatever the version.
+//
 // Mochi's DisconnectClient writes the DISCONNECT before it stops the client,
 // and a write has no deadline of its own: a client that stops reading until
 // its socket buffer fills parks the write (and mochi's outbound writer, which
@@ -547,6 +560,12 @@ const disconnectWait = time.Second
 // st.nsID() when a state is at hand and cl.ID only where the client is known
 // to be established. An empty name leaves the client out of the logs.
 func disconnect(srv *mqtt.Server, log *slog.Logger, cl *mqtt.Client, name string, code packets.Code) {
+	if cl.Properties.ProtocolVersion < 5 {
+		cl.Stop(code)
+
+		return
+	}
+
 	if log != nil && name != "" {
 		log = log.With(slog.String("client", name))
 	}

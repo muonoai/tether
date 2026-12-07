@@ -849,8 +849,13 @@ func blankPublish(pk packets.Packet) packets.Packet {
 	}
 }
 
-// OnPublish runs after the ACL check. The topic is already namespaced; this
-// re-checks it after mochi's alias handling, as a guard. Then it spends one
+// OnPublish decides a network client's publish ACL (OnACLCheck lets every
+// write through). The topic is already namespaced; this re-checks it after
+// mochi's alias handling, as a guard. A refused publish is audited and
+// dropped: QoS 0 silently, a 3.1.1 QoS 1 or 2 by closing the connection
+// without a DISCONNECT, and a 5.0 one with PUBACK or PUBREC 0x87 and no
+// reason string, written here on a single node and through the pipe in a
+// cell. Then it spends one
 // message of the tenant's rate budget (limits.AllowMessage, per tenant on
 // this node) and counts the message in. The inline client is never limited
 // or counted.
@@ -911,17 +916,21 @@ func (h *hook) OnPublish(cl *mqtt.Client, pk packets.Packet) (packets.Packet, er
 	logged := n != nil && qos > 0
 	v5 := cl.Properties.ProtocolVersion == 5
 
-	if n != nil && !h.aclCheck(cl, pk.TopicName, true) {
-		// OnACLCheck let it through (cluster mode), so the refusal is
-		// made here, where its ack can wait its turn in the pipe.
+	if !h.aclCheck(cl, pk.TopicName, true) {
+		// OnACLCheck let it through, so the refusal is made here.
 		h.b.deps.Metrics.ACLDenied(ACLOpPublish)
 		h.auditDenied(cl, ACLOpPublish, pk.TopicName)
 
 		switch {
 		case qos == 0:
 		case !v5:
+			// 3.1.1 has no failure ack, and a PUBACK would say the
+			// message was kept, so the connection closes (MQTT-3.3.5-2).
 			disconnect(h.server, h.b.log, cl, cl.ID, packets.ErrNotAuthorized)
+		case n == nil:
+			h.refuseAck(cl, pk.PacketID, qos, packets.ErrNotAuthorized)
 		case st.pipe.admit():
+			// In order behind the acks still waiting in the pipe.
 			st.pipe.ackNow(pk.PacketID, qos, packets.ErrNotAuthorized)
 		}
 
@@ -966,6 +975,28 @@ func (h *hook) OnPublish(cl *mqtt.Client, pk packets.Packet) (packets.Packet, er
 	}
 
 	return pk, nil
+}
+
+// refuseAck writes the PUBACK (QoS 1) or PUBREC (QoS 2) that refuses a 5.0
+// publish with code, with no properties: the same five bytes the cell's
+// pipe writes (pubPipe.ack). It runs on the connection's read goroutine, as
+// mochi's own acks do, so it keeps their order. A failed write means the
+// connection is going, which the read loop finds on its own.
+func (h *hook) refuseAck(cl *mqtt.Client, id uint16, qos byte, code packets.Code) {
+	ack := packets.Packet{
+		FixedHeader: packets.FixedHeader{Type: packets.Puback},
+		PacketID:    id,
+		ReasonCode:  code.Code,
+		Created:     time.Now().Unix(),
+	}
+
+	if qos == 2 {
+		ack.FixedHeader.Type = packets.Pubrec
+	}
+
+	if err := cl.WritePacket(ack); err != nil {
+		h.b.log.Debug("tether: refusal ack write failed", slog.String("client", cl.ID), slog.Any("error", err))
+	}
 }
 
 // OnSubscribe holds a network client's SUBSCRIBE (cluster mode only) until
@@ -1272,8 +1303,9 @@ func (b *Broker) expiryCap(l tenant.Limits) uint32 {
 	return capped
 }
 
-// OnACLCheck decides PUBLISH (write) and SUBSCRIBE or delivery (read) access
-// with the client's compiled grants. Names are namespaced; anything outside
+// OnACLCheck decides SUBSCRIBE and delivery (read) access with the client's
+// compiled grants, and lets every PUBLISH (write) of a network client
+// through to OnPublish, which decides it. Names are namespaced; anything outside
 // the client's tenant is denied, and so are names that fail topic.Valid.
 //
 // A disconnected client with a kept session has no connection state. For a
@@ -1289,25 +1321,22 @@ func (h *hook) OnACLCheck(cl *mqtt.Client, name string, write bool) bool {
 		return true
 	}
 
-	// In cluster mode OnPublish decides a network client's PUBLISH, so a
-	// refused one is acked in order through the pipe (mochi would write
-	// its 0x87 at once). Mochi asks for write access only in
-	// processPublish, right before OnPublish.
-	if write && h.b.cluster != nil {
+	// OnPublish decides a network client's PUBLISH. Mochi asks for write
+	// access only in processPublish, right before OnPublish, and on a
+	// refusal it writes a DISCONNECT even to a 3.1.1 client, which must
+	// never get one, and in a cell its 0x87 would jump the acks waiting in
+	// the pipe.
+	if write {
 		return true
 	}
 
-	if h.aclCheck(cl, name, write) {
+	if h.aclCheck(cl, name, false) {
 		return true
 	}
-
-	h.b.deps.Metrics.ACLDenied(aclOp(write))
 
 	// A read is a SUBSCRIBE or a delivery, which this cannot tell apart:
 	// OnPacketRead audits the SUBSCRIBE (auditSubscribeDenials).
-	if write {
-		h.auditDenied(cl, ACLOpPublish, name)
-	}
+	h.b.deps.Metrics.ACLDenied(ACLOpSubscribe)
 
 	return false
 }

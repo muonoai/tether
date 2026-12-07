@@ -118,12 +118,3 @@ func authReason(code packets.Code) string {
 		return AuthReasonOther
 	}
 }
-
-// aclOp is the ACLDenied operation for a check.
-func aclOp(write bool) string {
-	if write {
-		return ACLOpPublish
-	}
-
-	return ACLOpSubscribe
-}
