@@ -222,6 +222,31 @@ tether:
     # event, with the number of repeats.
     deny_window: 1m
 
+  # Keep per-tenant limit overrides and secrets in Vault, set through
+  # PUT /tether/v1/tenants/:id/limits/override. Turning it on makes the
+  # binary run Vault on the database above and create its tables at start;
+  # its own settings (app_id, encryption_key_env) go in a vault: section.
+  # Vault's dashboard pages show up only with --insecure-admin, since they
+  # don't check who is calling.
+  tenant_config:
+    enabled: false
+
+    # How long a value read from Vault is served before it is read again.
+    # Only a tenant's first read waits; after that a stale value is served
+    # while the new one loads.
+    cache_ttl: 30s
+
+    # How long a failed read is remembered before Vault is asked again.
+    retry_after: 5s
+
+    # The longest one read from Vault may take. Under 10s.
+    timeout: 2s
+
+    # How often each node rereads the values of its connected tenants, so a
+    # change made in Vault directly reaches connections that never
+    # reconnect.
+    refresh_interval: 30s
+
 # The dashboard has its own section (dashboard:), and its auth is off by
 # default. While it is off, Tether's dashboard pages refuse every request
 # unless the binary runs with --insecure-admin. Once you turn it on, set

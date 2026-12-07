@@ -398,7 +398,9 @@ extensions:
       enabled: true
 ```
 
-Register Vault's extension (`github.com/xraph/vault/extension`) in your app, or Start fails with `ErrVaultRequired`. Mind you, Vault's extension doesn't create its own tables, so on a fresh SQL database build its store, call `Migrate` and pass it in with `WithStore`. The binary doesn't run Vault yet.
+The binary runs Vault for you when `tether.tenant_config.enabled` is true, on its own database (SQLite or PostgreSQL), with Vault's REST routes off and its tables created at start. Vault's own `vault:` section in the same file still applies, so that's where `app_id` and `encryption_key_env` go. Without an encryption key Vault stores secrets unencrypted and logs a warning. Vault's dashboard pages only show up when the binary runs with `--insecure-admin`. They don't check who's calling and they work on the whole of Vault's app, so on a dashboard without auth they'd let anyone past the admin token.
+
+In your own app, register Vault's extension (`github.com/xraph/vault/extension`), or Start fails with `ErrVaultRequired`. Mind you, Vault's extension doesn't create its own tables, so on a fresh SQL database build its store, call `Migrate` and pass it in with `WithStore`.
 
 Then set an override with `PUT /tether/v1/tenants/:id/limits/override`:
 
@@ -408,7 +410,7 @@ Then set an override with `PUT /tether/v1/tenants/:id/limits/override`:
 
 A field you set wins over the stored one, zero included, so an override can lift a cap as well as lower it. A field you leave out keeps the stored value. `GET /v1/tenants/:id/limits` shows the stored limits, the override and what the broker enforces, and `DELETE .../limits/override` removes it. Live connections take the change at once, on every node of a cell.
 
-The override is the tenant's own value of the `tether.limits` config entry in Vault, under the tenant's `external_id`, so you can edit it in Vault's dashboard too. The app-level value of that entry applies to every tenant without one of its own. A change made in Vault directly reaches new connections within 30 seconds and live ones at the next refresh (also 30 seconds). A value that doesn't parse is ignored and the last good one stays.
+The override is the tenant's own value of the `tether.limits` config entry in Vault, under the tenant's `external_id`, so you can edit it in Vault's dashboard too (in your own app, or the binary with `--insecure-admin`). The app-level value of that entry applies to every tenant without one of its own. A change made in Vault directly reaches new connections within 30 seconds and live ones at the next refresh (also 30 seconds). A value that doesn't parse is ignored and the last good one stays.
 
 Vault is never read per message. The broker reads a tenant's overrides at CONNECT from a cache, and only the first CONNECT after a change waits on Vault, two seconds at most. If Vault is down, tenants keep the last value read, and a tenant Tether never read connects on its stored limits. Other parts of your app can read a tenant's config and secrets from the same cache, through `Extension.TenantConfig()`. Secrets are a tenant's own: there's no app-level fallback, so one tenant never sees another's.
 
@@ -461,7 +463,7 @@ tether:
 | `tether.metering` | off | Send each tenant's usage to Ledger every `interval` (`60s`), under the keys in `features`. See [Billing and audit](#billing-and-audit) |
 | `tether.entitlements` | off | Refuse and disconnect, with 0x97, a tenant whose plan lacks one of `features` (`[tether.access]`), and answer its HTTP publishes with 403. Also `interval` (`60s`), `check_timeout` (`2s`) and `fail_open` (`10m`) |
 | `tether.audit` | off | Record the audit trail in Chronicle. Also `events` (every kind), `queue_size` (`10000`), `writers` (`4`) and `deny_window` (`1m`) |
-| `tether.tenant_config` | off | Per-tenant limit overrides and secrets in Vault. Also `cache_ttl` (`30s`), `retry_after` (`5s`), `timeout` (`2s`) and `refresh_interval` (`30s`). Library only for now. See [Per-tenant limits and secrets in Vault](#per-tenant-limits-and-secrets-in-vault) |
+| `tether.tenant_config` | off | Per-tenant limit overrides and secrets in Vault. Also `cache_ttl` (`30s`), `retry_after` (`5s`), `timeout` (`2s`) and `refresh_interval` (`30s`). The binary runs Vault on its database when it's on. See [Per-tenant limits and secrets in Vault](#per-tenant-limits-and-secrets-in-vault) |
 
 Environment variables aren't a config source, with three exceptions. `TETHER_ADMIN_TOKEN` is read from the environment and never from the file, so the secret stays out of anything you commit. `TETHER_DATABASE_DSN` sets `server.database.dsn` and beats the file. `TETHER_NODE_ID` sets `tether.cluster.node_id`, and `--node-id` beats it. The `dashboard:` section of the same file belongs to the Forge dashboard.
 
