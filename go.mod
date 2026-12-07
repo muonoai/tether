@@ -24,6 +24,7 @@ require (
 	github.com/xraph/grove/extension v1.10.5
 	github.com/xraph/keysmith v1.9.3
 	github.com/xraph/ledger v1.9.5
+	github.com/xraph/vault v1.8.4
 	github.com/xraph/vessel v1.0.8
 	github.com/xraph/warden v1.8.5
 	go.jetify.com/typeid/v2 v2.0.0-alpha.3

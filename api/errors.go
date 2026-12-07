@@ -42,6 +42,7 @@ func statusOf(err error) int {
 //	keysmith.ErrInvalidStateTransition, ErrKeyRevoked   409
 //	auth.ErrRateLimited                        429
 //	auth.ErrUnavailable                        503
+//	tether.ErrNotConfigured                    501, with the reason
 //	anything else                              500, fixed text
 //
 // Only the tether sentinels' own reasons reach a client. The text of an
@@ -74,6 +75,8 @@ func mapError(err error) error {
 		return forge.NewHTTPError(http.StatusTooManyRequests, "rate limit exceeded")
 	case errors.Is(err, auth.ErrUnavailable):
 		return forge.NewHTTPError(http.StatusServiceUnavailable, "service unavailable")
+	case errors.Is(err, tether.ErrNotConfigured):
+		return forge.NewHTTPError(http.StatusNotImplemented, reason(err, tether.ErrNotConfigured, "not configured"))
 	default:
 		return forge.NewHTTPError(http.StatusInternalServerError, "internal error")
 	}
@@ -102,7 +105,7 @@ func reason(err, sentinel error, fallback string) string {
 func (a *API) fail(op string, err error) error {
 	mapped := mapError(err)
 
-	if statusOf(mapped) >= http.StatusInternalServerError {
+	if st := statusOf(mapped); st >= http.StatusInternalServerError && st != http.StatusNotImplemented {
 		a.Logger.Error("tether/api: request failed", "op", op, "error", err)
 	}
 
