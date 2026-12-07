@@ -123,6 +123,11 @@ func (c *lingerConn) SetReadDeadline(t time.Time) error {
 	return c.tcp.SetReadDeadline(t)
 }
 
+// CloseWrite shuts the writing side down, as (*net.TCPConn).CloseWrite does.
+func (c *lingerConn) CloseWrite() error {
+	return c.tcp.CloseWrite()
+}
+
 // Close implements net.Conn. It sends FIN after everything already written
 // and leaves the drain to close the socket. If the socket can't be
 // half-closed (the client already reset it), it closes it outright.
