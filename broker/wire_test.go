@@ -28,11 +28,31 @@ import (
 func wireModes(t *testing.T, rules acl.Rules, fn func(t *testing.T, addr string, spy *auditSpy)) {
 	t.Helper()
 
+	wireModesWith(t, testConfig(), rules, nil, fn)
+}
+
+// wireModesWith is wireModes with cfg, and before (when not nil) run on each
+// broker before it starts.
+func wireModesWith(t *testing.T, cfg Config, rules acl.Rules, before func(*Broker),
+	fn func(t *testing.T, addr string, spy *auditSpy),
+) {
+	t.Helper()
+
+	setup := func(spy *auditSpy) func(*Broker) {
+		return func(b *Broker) {
+			withAudit(spy)(b)
+
+			if before != nil {
+				before(b)
+			}
+		}
+	}
+
 	t.Run("single node", func(t *testing.T) {
 		tn := newTenant(tenant.Limits{})
 		spy := &auditSpy{}
-		b := startBrokerWith(t, testConfig(), map[string]*auth.Identity{"u1": ident(tn, "u1")},
-			map[string]acl.Rules{"u1": rules}, withAudit(spy))
+		b := startBrokerWith(t, cfg, map[string]*auth.Identity{"u1": ident(tn, "u1")},
+			map[string]acl.Rules{"u1": rules}, setup(spy))
 
 		fn(t, b.Addr().String(), spy)
 	})
@@ -40,8 +60,8 @@ func wireModes(t *testing.T, rules acl.Rules, fn func(t *testing.T, addr string,
 	t.Run("cell", func(t *testing.T) {
 		tn := newTenant(tenant.Limits{})
 		spy := &auditSpy{}
-		c := startClusterWith(t, 1, testConfig(), map[string]*auth.Identity{"u1": ident(tn, "u1")},
-			fakePerms{rules: map[string]acl.Rules{"u1": rules}}, withAudit(spy))
+		c := startClusterWith(t, 1, cfg, map[string]*auth.Identity{"u1": ident(tn, "u1")},
+			fakePerms{rules: map[string]acl.Rules{"u1": rules}}, setup(spy))
 
 		fn(t, c.addr(0), spy)
 	})
@@ -227,4 +247,46 @@ func TestTakeoverDisconnect(t *testing.T) {
 			assert.Equal(t, 0x8e, ev.Meta["reason_code"], ev.ClientID)
 		}
 	})
+}
+
+// A client still writing when the broker disconnects it reads the
+// DISCONNECT anyway. Over the receive maximum the broker sends DISCONNECT
+// 0x93 behind the PUBRECs it already owed, and the client answers each
+// PUBREC with a PUBREL before it gets there, the way the Paho suite's
+// test_flow_control2 does. A socket closed outright answered the first
+// PUBREL with a reset, and the client got a broken pipe or ECONNRESET in
+// place of the DISCONNECT.
+func TestDisconnectReachesWritingClient(t *testing.T) {
+	const limit = 256
+
+	wireModesWith(t, testConfig(), acl.Rules{Publish: []string{"#"}}, func(b *Broker) { b.receiveMaximum = limit },
+		func(t *testing.T, addr string, _ *auditSpy) {
+			conn := rawConnect5(t, addr, "flow", "u1")
+
+			for id := uint16(1); id <= limit+1; id++ {
+				writePacket(t, conn, &packets.Publish{
+					Topic: "flow/x", QoS: 2, PacketID: id, Payload: []byte("x"), Properties: &packets.Properties{},
+				})
+			}
+
+			// Let the broker close its end before the first PUBREL goes out.
+			time.Sleep(200 * time.Millisecond)
+
+			for {
+				frame := readFrame(t, conn)
+				if frame[0] == 0x50 {
+					writePacket(t, conn, &packets.Pubrel{PacketID: binary.BigEndian.Uint16(frame[2:4])})
+
+					continue
+				}
+
+				require.Equal(t, byte(0xe0), frame[0], "want DISCONNECT, got % x", frame)
+				require.GreaterOrEqual(t, len(frame), 3)
+				assert.Equal(t, byte(0x93), frame[2], "reason code")
+
+				break
+			}
+
+			requireClosedSilently(t, conn)
+		})
 }

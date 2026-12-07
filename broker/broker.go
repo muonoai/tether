@@ -372,7 +372,7 @@ func (b *Broker) setup(ctx context.Context, srv *mqtt.Server) error {
 			return fmt.Errorf("tether/broker: listen tcp: %w", err)
 		}
 
-		if err := b.addListener(srv, listeners.NewNet("tcp", ln), ln); err != nil {
+		if err := b.addListener(srv, listeners.NewNet("tcp", lingerListener{ln}), ln); err != nil {
 			return err
 		}
 
@@ -390,7 +390,7 @@ func (b *Broker) setup(ctx context.Context, srv *mqtt.Server) error {
 			return fmt.Errorf("tether/broker: listen tls: %w", err)
 		}
 
-		ln := tls.NewListener(raw, &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS12})
+		ln := tls.NewListener(lingerListener{raw}, &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS12})
 		if err := b.addListener(srv, listeners.NewNet("tls", ln), ln); err != nil {
 			return err
 		}
