@@ -538,7 +538,11 @@ func (s *Sessions) AcquireWith(ctx context.Context, tenant, clientID, nodeID str
 
 			prev = cur.rec
 
-			if s.split && cur.rec.StateRev > 0 && next.StateRev == cur.rec.StateRev {
+			switch {
+			case cur.rec.StateRev == 0:
+			case !s.split:
+				next, prev, newRev = s.finalWhole(ctx, h, key, nodeID, cur, st, next, newRev, build)
+			case next.StateRev == cur.rec.StateRev:
 				next, prev = s.finalState(ctx, h, key, nodeID, cur, st, next, build)
 			}
 
@@ -575,7 +579,7 @@ func built(build func(*SessionRecord) *SessionRecord, prev *SessionRecord, nodeI
 // It returns the record it stored, with its StateRev, and the new revision.
 //
 // In the whole layout the record holds its state, and a state key the
-// previous split record had is purged after the write. In the split layout
+// previous split record had is left to finalWhole. In the split layout
 // only the record is written: a takeover that keeps the previous state keeps
 // its StateRev (the state key stays where it is). A whole record resumed into
 // the split layout has its state copied to the state key first, fenced on
@@ -592,9 +596,6 @@ func (s *Sessions) takeOver(ctx context.Context, h *sessionHandles, key, nodeID 
 		next.StateRev = 0
 
 		rev, err := s.write(ctx, h, key, next, cur.rev, 0)
-		if err == nil && cur.rec != nil && cur.rec.StateRev > 0 {
-			s.dropState(ctx, h, key, rev)
-		}
 
 		return next, rev, err
 	}
@@ -658,6 +659,49 @@ func (s *Sessions) finalState(ctx context.Context, h *sessionHandles, key, nodeI
 	again.StateRev = next.StateRev
 
 	return again, prev
+}
+
+// finalWhole runs after a whole-layout takeover of a split record, the
+// takeover at revision rev. The previous owner's state writes do not move the
+// record, so the compare-and-set could not see one that landed after the
+// first read; none can land now that the record moved. The state is read
+// again, and when it moved, build runs again on it and the record is written
+// again on top of the takeover. Then the state key is purged.
+//
+// A read that keeps failing leaves the record as first built, logged at Warn,
+// and so does a second write that loses: whoever moved the key since owns the
+// session and its state key.
+func (s *Sessions) finalWhole(ctx context.Context, h *sessionHandles, key, nodeID string, cur sessionRead, first stateRead,
+	next *SessionRecord, rev uint64, build func(*SessionRecord) *SessionRecord,
+) (rec, prev *SessionRecord, newRev uint64) {
+	prev = cur.rec
+
+	st, err := s.readState(ctx, h, key)
+
+	switch {
+	case err != nil:
+		s.c.logger.Warn("could not read a taken-over session's state again; it may miss the last write of its previous owner",
+			"key", key, "error", err)
+	case st.rev != first.rev:
+		moved := merge(ownershipOf(cur.rec, cur.rec.StateRev), st.st)
+
+		again := built(build, moved, nodeID)
+		again.StateRev = 0
+
+		stored, werr := s.write(ctx, h, key, again, rev, 0)
+		if werr != nil {
+			s.c.logger.Warn("could not store the last state write of a taken-over session's previous owner",
+				"key", key, "error", werr)
+
+			return next, prev, rev
+		}
+
+		next, prev, rev = again, moved, stored
+	}
+
+	s.dropState(ctx, h, key, rev)
+
+	return next, prev, rev
 }
 
 // Update stores rec on the session's key if the key is still at revision rev,

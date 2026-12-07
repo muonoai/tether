@@ -236,52 +236,73 @@ func TestSplitWatchSkipsStateWrites(t *testing.T) {
 
 // A state write of the old owner that lands between a takeover's read and
 // its compare-and-set is in the record the takeover returns: the takeover
-// reads the state again once the old owner is fenced off.
+// reads the state again once the old owner is fenced off. That holds for a
+// taker on either layout, and a whole taker stores it in the record and
+// purges the state key.
 func TestSplitTakeoverKeepsRacingStateWrite(t *testing.T) {
-	cell := startCell(t, 2)
-	a, b := splitOf(cell[0]), splitOf(cell[1])
-	ctx := tctx(t, 60*time.Second)
+	for _, taker := range []string{"split", "whole"} {
+		t.Run(taker, func(t *testing.T) {
+			cell := startCell(t, 2)
+			a, b := splitOf(cell[0]), cell[1]
 
-	rec, rev, _, err := a.Acquire(ctx, testTenant, "race", "n1")
-	if err != nil {
-		t.Fatal(err)
-	}
+			if taker == "split" {
+				b = splitOf(cell[1])
+			}
 
-	rec.Subscriptions = subs("t/#")
-	if _, err = a.UpdateState(ctx, testTenant, "race", rev, rec); err != nil {
-		t.Fatal(err)
-	}
+			ctx := tctx(t, 60*time.Second)
 
-	var raced error
+			rec, rev, _, err := a.Acquire(ctx, testTenant, "race", "n1")
+			if err != nil {
+				t.Fatal(err)
+			}
 
-	b.afterRead = func() {
-		next := *rec
-		next.QoS2Out = map[uint16]OutRecord{7: {Seq: 42, State: 1}}
-		next.Cursor = 41
-		_, raced = a.UpdateState(ctx, testTenant, "race", rev, &next)
-	}
+			rec.Subscriptions = subs("t/#")
+			if _, err = a.UpdateState(ctx, testTenant, "race", rev, rec); err != nil {
+				t.Fatal(err)
+			}
 
-	took, prev, _, err := b.AcquireWith(ctx, testTenant, "race", "n2", func(p *SessionRecord) *SessionRecord {
-		c := *p
+			var raced error
 
-		return &c
-	})
+			b.afterRead = func() {
+				next := *rec
+				next.QoS2Out = map[uint16]OutRecord{7: {Seq: 42, State: 1}}
+				next.Cursor = 41
+				_, raced = a.UpdateState(ctx, testTenant, "race", rev, &next)
+			}
 
-	b.afterRead = nil
+			took, prev, _, err := b.AcquireWith(ctx, testTenant, "race", "n2", func(p *SessionRecord) *SessionRecord {
+				c := *p
 
-	if err != nil || raced != nil {
-		t.Fatalf("takeover %v, racing write %v", err, raced)
-	}
+				return &c
+			})
 
-	for name, r := range map[string]*SessionRecord{"record": took, "previous record": prev} {
-		if r.QoS2Out[7].Seq != 42 || r.Cursor != 41 || len(r.Subscriptions) != 1 {
-			t.Fatalf("%s misses the old owner's last state write: %+v", name, r)
-		}
-	}
+			b.afterRead = nil
 
-	cur, _, err := a.Get(ctx, testTenant, "race")
-	if err != nil || cur.QoS2Out[7].Seq != 42 || cur.Owner != "n2" {
-		t.Fatalf("Get after the takeover = %+v, %v", cur, err)
+			if err != nil || raced != nil {
+				t.Fatalf("takeover %v, racing write %v", err, raced)
+			}
+
+			for name, r := range map[string]*SessionRecord{"record": took, "previous record": prev} {
+				if r.QoS2Out[7].Seq != 42 || r.Cursor != 41 || len(r.Subscriptions) != 1 {
+					t.Fatalf("%s misses the old owner's last state write: %+v", name, r)
+				}
+			}
+
+			cur, _, err := a.Get(ctx, testTenant, "race")
+			if err != nil || cur.QoS2Out[7].Seq != 42 || cur.Owner != "n2" {
+				t.Fatalf("Get after the takeover = %+v, %v", cur, err)
+			}
+
+			if taker == "whole" {
+				if cur.StateRev != 0 {
+					t.Fatalf("a whole takeover left StateRev %d", cur.StateRev)
+				}
+
+				if st := rawState(t, a, "race"); st != nil {
+					t.Fatalf("a whole takeover left the state key: %+v", st)
+				}
+			}
+		})
 	}
 }
 
