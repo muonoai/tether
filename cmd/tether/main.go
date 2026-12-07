@@ -1,7 +1,8 @@
 // Command tether runs the Tether MQTT broker as a standalone server: a Forge
 // app with grove (SQLite or PostgreSQL), keysmith, warden, the Tether
 // extension and the Forge dashboard, plus ledger when metering or
-// entitlements are on and chronicle when audit is on.
+// entitlements are on, chronicle when audit is on and vault when per-tenant
+// config is on.
 package main
 
 import (
@@ -149,8 +150,9 @@ func applyCluster(cfg *config, flagNodeID, envNodeID string) error {
 }
 
 // newApp builds the Forge app: a grove database (SQLite or PostgreSQL) in the container,
-// keysmith and warden with their own REST routes off, ledger and chronicle
-// when the config needs them (productExtensions), Tether, and the dashboard.
+// keysmith and warden with their own REST routes off, ledger, chronicle and
+// vault when the config needs them (productExtensions), Tether, and the
+// dashboard.
 // It does not start it.
 //
 // The admin API is guarded by the bearer token. With an empty token it needs
@@ -199,10 +201,10 @@ func newApp(cfg config, token string, insecure bool, appOpts ...forge.AppOption)
 		forge.WithEnableAppScopedConfig(false),
 	}, appOpts...)...)
 
-	if err := vessel.Provide(app.Container(), func() (*grove.DB, error) { return db, nil }); err != nil {
+	if perr := vessel.Provide(app.Container(), func() (*grove.DB, error) { return db, nil }); perr != nil {
 		_ = db.Close()
 
-		return nil, nil, fmt.Errorf("tether: register database: %w", err)
+		return nil, nil, fmt.Errorf("tether: register database: %w", perr)
 	}
 
 	extOpts := []extension.Option{extension.WithConfig(cfg.Tether)}
@@ -219,9 +221,16 @@ func newApp(cfg config, token string, insecure bool, appOpts ...forge.AppOption)
 
 	ext := extension.New(extOpts...)
 
-	exts := make([]forge.Extension, 0, 6)
+	products, err := productExtensions(cfg.Tether, db, insecure)
+	if err != nil {
+		_ = db.Close()
+
+		return nil, nil, err
+	}
+
+	exts := make([]forge.Extension, 0, 7)
 	exts = append(exts, ext.Keysmith(keysmithext.WithDisableRoutes()), ext.Warden(wardenext.WithDisableRoutes()))
-	exts = append(exts, productExtensions(cfg.Tether)...)
+	exts = append(exts, products...)
 	exts = append(exts, ext, dashboard.NewExtension())
 
 	for _, x := range exts {
@@ -236,11 +245,14 @@ func newApp(cfg config, token string, insecure bool, appOpts ...forge.AppOption)
 }
 
 // productExtensions returns ledger's extension when metering or entitlements
-// are on, and chronicle's when audit is on, both with their REST routes off.
-// Each finds the binary's grove database in the container, so it keeps its
-// tables next to Tether's, on SQLite or PostgreSQL alike. A part that is off
-// gets nothing: a ledger or chronicle in the app never turns a part on.
-func productExtensions(cfg extension.Config) []forge.Extension {
+// are on, chronicle's when audit is on, and vault's when tenant_config is on,
+// all with their REST routes off. Ledger and chronicle find the binary's
+// grove database in the container, and vault gets a store on db (newVault),
+// so each keeps its tables next to Tether's, on SQLite or PostgreSQL alike.
+// Vault's dashboard pages go in only with insecure (--insecure-admin). A
+// part that is off gets nothing: a ledger, chronicle or vault in the app
+// never turns a part on.
+func productExtensions(cfg extension.Config, db *grove.DB, insecure bool) ([]forge.Extension, error) {
 	var out []forge.Extension
 
 	if cfg.Metering.Enabled || cfg.Entitlements.Enabled {
@@ -251,7 +263,16 @@ func productExtensions(cfg extension.Config) []forge.Extension {
 		out = append(out, chronicleext.New(chronicleext.WithDisableRoutes()))
 	}
 
-	return out
+	if cfg.TenantConfig.Enabled {
+		v, err := newVault(db, insecure)
+		if err != nil {
+			return nil, err
+		}
+
+		out = append(out, v)
+	}
+
+	return out, nil
 }
 
 // natsDir is the embedded NATS store directory to create, "" when the node
