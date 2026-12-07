@@ -149,6 +149,11 @@ func TestCellsListWithoutPlacement(t *testing.T) {
 	require.Len(t, items, 1)
 	assert.Equal(t, false, items[0].(map[string]any)["self"])
 	assert.Equal(t, false, items[0].(map[string]any)["default"])
+
+	tid := h.createTenant("acme")
+
+	_, err := h.command("tenants.release", map[string]any{"tenantId": tid, "cell": "east"})
+	requireCode(t, dashcontract.CodeConflict, err)
 }
 
 // A tenant user is refused every cell intent, its own tenant's place
@@ -170,8 +175,80 @@ func TestCellsAreForOperators(t *testing.T) {
 		{dashcontract.KindCommand, "cells.delete", map[string]any{"name": "east"}},
 		{dashcontract.KindCommand, "tenants.place", map[string]any{"tenantId": f.acme.ID.String(), "cell": "west"}},
 		{dashcontract.KindCommand, "tenants.place", map[string]any{"cell": "west"}},
+		{dashcontract.KindCommand, "tenants.release", map[string]any{"tenantId": f.acme.ID.String(), "cell": "east"}},
 	} {
 		_, err := h.dispatch(in.kind, in.name, in.args)
 		assert.Equal(t, dashcontract.CodePermissionDenied, code(err), "%s: %v", in.name, err)
 	}
+}
+
+// tenants.release on a node of east, after acme moved to west: refused for
+// another cell than the node's, for a tenant that still lives in east and
+// without a cell; then acme's session and retained messages are dropped
+// here and the messages handed back for west, and a second release finds
+// nothing left.
+func TestTenantsRelease(t *testing.T) {
+	h := newHarnessWith(t, true, Deps{Operators: true}, inCell("east"))
+	spy := &auditSpy{}
+	h.svc.Audit = spy
+
+	h.mustCommand("cells.create", map[string]any{"name": "east"})
+	h.mustCommand("cells.create", map[string]any{"name": "west"})
+
+	acme := h.mustCommand("tenants.create", map[string]any{"appId": testApp, "externalId": "acme-moving", "cell": "east"})["id"].(string)
+	beta := h.mustCommand("tenants.create", map[string]any{"appId": testApp, "externalId": "beta", "cell": "east"})["id"].(string)
+
+	aid, bid := tenantKey(t, h, acme), tenantKey(t, h, beta)
+	require.NoError(t, h.svc.Broker.Publish(t.Context(), aid, "sensors/t1", []byte("21"), 1, true))
+	require.NoError(t, h.svc.Broker.Publish(t.Context(), bid, "sensors/t1", []byte("9"), 0, true))
+
+	h.createRole("acme-moving", "reader")
+	client := h.connect(h.provision(acme, "d1"), "dev-1")
+
+	h.mustCommand("tenants.place", map[string]any{"tenantId": acme, "cell": "west"})
+
+	select {
+	case <-client.lost:
+	case <-time.After(waitTimeout):
+		t.Fatal("tenants.place did not disconnect the tenant's client")
+	}
+
+	_, err := h.command("tenants.release", map[string]any{"tenantId": acme, "cell": "west"})
+	requireCode(t, dashcontract.CodeConflict, err)
+	assert.Contains(t, err.Error(), "this node is in cell east")
+
+	_, err = h.command("tenants.release", map[string]any{"tenantId": acme})
+	requireCode(t, dashcontract.CodeBadRequest, err)
+
+	_, err = h.command("tenants.release", map[string]any{"tenantId": beta, "cell": "east"})
+	requireCode(t, dashcontract.CodeConflict, err)
+
+	rel := h.mustCommand("tenants.release", map[string]any{"tenantId": acme, "cell": "east"})
+	assert.Equal(t, acme, rel["tenantId"])
+	assert.Equal(t, "east", rel["fromCell"])
+	assert.Equal(t, "west", rel["toCell"])
+	assert.Equal(t, float64(1), rel["sessions"])
+	assert.NotContains(t, rel, "error")
+
+	msgs := rel["messages"].([]any)
+	require.Len(t, msgs, 1)
+	assert.Equal(t, "sensors/t1", msgs[0].(map[string]any)["topic"])
+	assert.Equal(t, "MjE=", msgs[0].(map[string]any)["payload"], "the payload as base64, as the import takes it")
+
+	again := h.mustCommand("tenants.release", map[string]any{"tenantId": acme, "cell": "east"})
+	assert.Equal(t, float64(0), again["sessions"])
+	assert.Equal(t, []any{}, again["messages"])
+
+	assert.Len(t, h.mustQuery("retained.list", map[string]any{"tenantId": beta})["items"], 1, "beta is untouched")
+
+	ev := spy.of(audit.ActionTenantRelease)
+	require.Len(t, ev, 5)
+	assert.Equal(t, audit.OutcomeFailure, ev[0].Outcome)
+
+	ok := ev[3]
+	assert.Equal(t, audit.OutcomeSuccess, ok.Outcome)
+	assert.Equal(t, acme, ok.TenantID)
+	assert.Equal(t, "east", ok.Meta["cell"])
+	assert.Equal(t, 1, ok.Meta["sessions"])
+	assert.Equal(t, 1, ok.Meta["messages"])
 }

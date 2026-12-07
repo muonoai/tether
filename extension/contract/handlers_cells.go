@@ -158,9 +158,9 @@ func cellsDeleteHandler(sp ServicesProvider) handlerFunc[CellRef, Ack] {
 // records the tenant's new cell and hands it to the broker, which
 // disconnects the tenant's clients here with 0x9D server moved when this
 // node is not in that cell. The old cell keeps the tenant's sessions and
-// retained messages until it is released there (POST
-// /v1/tenants/{id}/release, or tether move-tenant), which the dashboard
-// does not do: it may not be served by a node of the old cell.
+// retained messages until it is released there, with tenants.release from
+// a dashboard served by a node of that cell, POST /v1/tenants/{id}/release
+// or tether move-tenant.
 func tenantsPlaceHandler(sp ServicesProvider) handlerFunc[PlaceTenantInput, Tenant] {
 	return func(ctx context.Context, in PlaceTenantInput, _ dashcontract.Principal) (Tenant, error) {
 		s, err := cellServices(sp)
@@ -185,6 +185,66 @@ func tenantsPlaceHandler(sp ServicesProvider) handlerFunc[PlaceTenantInput, Tena
 		s.Broker.UpdateTenant(s.Tenants.Effective(ctx, placed))
 
 		return fromTenant(placed), nil
+	}
+}
+
+// tenantsReleaseHandler is tenants.release, the second step of a move: it
+// drops what the tenant left in the answering node's cell and hands back
+// its retained messages for the new cell. It runs only when that node is in
+// in.Cell, the cell the operator means to empty, and the broker refuses a
+// tenant that still lives there (CONFLICT). A release that fails part way
+// answers what it took with Error set, not an error: the retained messages
+// it lists are already deleted here, and running it again finishes.
+func tenantsReleaseHandler(sp ServicesProvider) handlerFunc[ReleaseTenantInput, TenantRelease] {
+	return func(ctx context.Context, in ReleaseTenantInput, _ dashcontract.Principal) (TenantRelease, error) {
+		s, err := cellServices(sp)
+		if err != nil {
+			return TenantRelease{}, err
+		}
+
+		if rerr := required("cell", in.Cell); rerr != nil {
+			return TenantRelease{}, rerr
+		}
+
+		if pl := nodePlacement(s); !pl.Enabled {
+			return TenantRelease{}, &dashcontract.Error{Code: dashcontract.CodeConflict, Message: "placement is off on this node, every tenant lives here"}
+		} else if pl.Cell != in.Cell {
+			return TenantRelease{}, &dashcontract.Error{
+				Code:    dashcontract.CodeConflict,
+				Message: "this node is in cell " + pl.Cell + ", not " + in.Cell + ": release the tenant from a node of " + in.Cell,
+			}
+		}
+
+		if !s.Broker.Running() {
+			return TenantRelease{}, &dashcontract.Error{Code: dashcontract.CodeUnavailable, Message: "broker not running"}
+		}
+
+		t, err := loadTenant(ctx, s, in.TenantID)
+		if err != nil {
+			return TenantRelease{}, err
+		}
+
+		rel, err := s.Broker.ReleaseTenant(ctx, t)
+		if rel == nil {
+			return TenantRelease{}, fail(s, "release tenant", err)
+		}
+
+		home, _ := s.Broker.HomeCell(t)
+
+		out := TenantRelease{
+			TenantID: t.ID.String(), FromCell: in.Cell, ToCell: home,
+			Sessions: rel.Sessions, LogPurged: rel.LogPurged, Messages: rel.Retained,
+		}
+
+		if err != nil {
+			if s.Logger != nil {
+				s.Logger.Error("tether/contract: release incomplete", "tenant", out.TenantID, "error", err)
+			}
+
+			out.Error = "release incomplete, run it again"
+		}
+
+		return out, nil
 	}
 }
 
@@ -227,4 +287,13 @@ func tenantPlaced(in PlaceTenantInput, _ Tenant) audit.Event {
 	meta["cell"] = in.Cell
 
 	return audit.Event{Action: audit.ActionTenantPlace, TenantID: in.TenantID, Meta: meta}
+}
+
+func tenantReleased(in ReleaseTenantInput, out TenantRelease) audit.Event {
+	meta := audit.Target(in.TenantID)
+	meta["cell"] = in.Cell
+	meta["sessions"] = out.Sessions
+	meta["messages"] = len(out.Messages)
+
+	return audit.Event{Action: audit.ActionTenantRelease, TenantID: in.TenantID, Meta: meta}
 }

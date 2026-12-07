@@ -334,6 +334,29 @@ type PlaceTenantInput struct {
 	Cell     string `json:"cell"`
 }
 
+// ReleaseTenantInput is tenants.release. Cell is the cell the tenant left,
+// and the node answering must be one of its nodes: the dashboard cannot pick
+// which node serves it, so the operator names the cell they mean to empty.
+type ReleaseTenantInput struct {
+	TenantID string `json:"tenantId"`
+	Cell     string `json:"cell"`
+}
+
+// TenantRelease is what tenants.release took out of the answering node's
+// cell. Messages are the tenant's retained messages, deleted here: post
+// {"messages": [...]} as it is to POST /v1/tenants/{id}/retained/import on a
+// node of ToCell to retain them there. Error is set when a step failed and
+// the release has to run again (what was already taken is still listed).
+type TenantRelease struct {
+	TenantID  string                    `json:"tenantId"`
+	FromCell  string                    `json:"fromCell"`
+	ToCell    string                    `json:"toCell"`
+	Sessions  int                       `json:"sessions"`
+	LogPurged bool                      `json:"logPurged"`
+	Messages  []broker.ReleasedRetained `json:"messages"`
+	Error     string                    `json:"error,omitempty"`
+}
+
 // CellRef names a cell: cells.delete.
 type CellRef struct {
 	Name string `json:"name"`

@@ -142,5 +142,6 @@ func Register(disp *dispatcher.Dispatcher, reg dashcontract.Registry, wreg dashc
 		dispatcher.RegisterCommand(disp, ContributorName, "cells.update", 1, operatorOnly(g, manageCells, audited(sp, cellUpdated, cellsUpdateHandler(sp))), opts...),
 		dispatcher.RegisterCommand(disp, ContributorName, "cells.delete", 1, operatorOnly(g, manageCells, audited(sp, cellDeleted, cellsDeleteHandler(sp))), opts...),
 		dispatcher.RegisterCommand(disp, ContributorName, "tenants.place", 1, operatorOnly(g, manageCells, scoped(g, audited(sp, tenantPlaced, tenantsPlaceHandler(sp)))), opts...),
+		dispatcher.RegisterCommand(disp, ContributorName, "tenants.release", 1, operatorOnly(g, manageCells, scoped(g, audited(sp, tenantReleased, tenantsReleaseHandler(sp)))), opts...),
 	)
 }

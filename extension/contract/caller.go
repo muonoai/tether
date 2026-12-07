@@ -231,6 +231,7 @@ func sessionInfoHandler(g *gate) handlerFunc[struct{}, SessionInfo] {
 func (in *TenantRef) tenantRef() *string             { return &in.TenantID }
 func (in *UpdateTenantInput) tenantRef() *string     { return &in.TenantID }
 func (in *PlaceTenantInput) tenantRef() *string      { return &in.TenantID }
+func (in *ReleaseTenantInput) tenantRef() *string    { return &in.TenantID }
 func (in *DeviceListInput) tenantRef() *string       { return &in.TenantID }
 func (in *DeviceRef) tenantRef() *string             { return &in.TenantID }
 func (in *ProvisionInput) tenantRef() *string        { return &in.TenantID }

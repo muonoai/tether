@@ -453,7 +453,7 @@ func TestTenantScopedIntentsRefuseWithoutTenantID(t *testing.T) {
 		requireCode(t, dashcontract.CodePermissionDenied, derr)
 	}
 
-	assert.Equal(t, 24, denied)
+	assert.Equal(t, 25, denied)
 
 	// An empty string is no tenant either.
 	_, err = h.query("devices.list", map[string]any{"tenantId": ""})

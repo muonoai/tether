@@ -18,7 +18,7 @@ func TestEmbeddedManifestLoadsAndValidates(t *testing.T) {
 
 	assert.Equal(t, ContributorName, m.Contributor.Name)
 	assert.Equal(t, []string{"tether.read", "tether.write"}, m.Contributor.Capabilities)
-	assert.Len(t, m.Intents, 35)
+	assert.Len(t, m.Intents, 36)
 
 	require.NotNil(t, m.Contributor.App)
 	assert.Equal(t, "Tether", m.Contributor.App.DisplayName)
@@ -61,7 +61,7 @@ func TestManifestInvalidatesNameQueries(t *testing.T) {
 		}
 	}
 
-	assert.Equal(t, 18, commands)
+	assert.Equal(t, 19, commands)
 	assert.Len(t, queries, 17)
 }
 
