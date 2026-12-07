@@ -67,6 +67,10 @@ type LogMessage struct {
 	// PublishedAt is when the message was published. Append fills it with the
 	// current time when it is zero. It is kept to the nanosecond, in UTC.
 	PublishedAt time.Time
+	// Claim, when not zero, says the payload is in the broker's claim-check
+	// store and not in the log: Payload is empty and Claim names the object.
+	// It travels in the Tether-Claim headers.
+	Claim Claim
 }
 
 // Log appends to and reads the cell's QoS 1 and 2 log: one JetStream stream
@@ -190,9 +194,10 @@ func headerSafe(s string) bool {
 // committed it.
 //
 // The subject comes from msg.Tenant and msg.Topic. An empty tenant, a topic
-// over 1024 bytes, a QoS other than 1 or 2, or an Origin or msgID that cannot
-// be a header value fails with an error wrapping tether.ErrInvalidInput, and
-// nothing is published. Seq is ignored. A zero PublishedAt becomes the current
+// over 1024 bytes, a QoS other than 1 or 2, an Origin or msgID that cannot
+// be a header value, or a Claim with a payload beside it or a key, size or
+// sum that cannot travel fails with an error wrapping tether.ErrInvalidInput,
+// and nothing is published. Seq is ignored. A zero PublishedAt becomes the current
 // time.
 //
 // A non-empty msgID is sent as Nats-Msg-Id: a second Append with the same ID
@@ -413,6 +418,18 @@ func encodeLogMessage(msg LogMessage) (*nats.Msg, error) {
 		h.Set(hdrClient, base64.RawURLEncoding.EncodeToString([]byte(msg.ClientID)))
 	}
 
+	if !msg.Claim.IsZero() {
+		if len(msg.Payload) > 0 {
+			return nil, fmt.Errorf("cluster: append: a claim-checked message has a payload: %w", tether.ErrInvalidInput)
+		}
+
+		if err := msg.Claim.check(); err != nil {
+			return nil, fmt.Errorf("cluster: append: %w", err)
+		}
+
+		msg.Claim.encode(h)
+	}
+
 	msg.Props.encode(h)
 
 	return &nats.Msg{Subject: subj, Header: h, Data: msg.Payload}, nil
@@ -456,6 +473,13 @@ func decodeLogMessage(subj string, h nats.Header, data []byte) (LogMessage, erro
 	if err := msg.Props.decode(h); err != nil {
 		return LogMessage{}, fmt.Errorf("cluster: log entry %q: %w", subj, err)
 	}
+
+	claim, cerr := decodeClaim(h)
+	if cerr != nil {
+		return LogMessage{}, fmt.Errorf("cluster: log entry %q: %w", subj, cerr)
+	}
+
+	msg.Claim = claim
 
 	return msg, nil
 }
