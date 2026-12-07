@@ -35,6 +35,23 @@ server:
     #   postgres://tether:secret@db.internal:5432/tether?sslmode=require
     dsn: ""
 
+  # Where the claim-check (tether.claim_check below) keeps the payloads it
+  # takes out of the cell's log. Ignored while the claim-check is off.
+  claim_store:
+    # One of:
+    #   s3://us-east-1/tether-claims
+    #   s3://KEY:SECRET@us-east-1/tether-claims?endpoint=http://minio:9000&path_style=true
+    #   file:///var/lib/tether/claims    (one host only: every node of the
+    #                                     cell must see the same files)
+    #   local://./data/claims            (relative to the working directory)
+    # Without a key and secret, s3 takes the AWS SDK's usual chain: the
+    # AWS_* variables, ~/.aws, or the instance or pod role. The bucket comes
+    # from the DSN and is created at startup when it is missing; a role that
+    # can't create buckets needs it made beforehand. Set
+    # TETHER_CLAIM_STORE_DSN instead when the DSN holds a secret; it wins
+    # over this key.
+    dsn: ""
+
 # Tether's own settings. The same keys work under extensions.tether when you
 # mount the extension in your own Forge app.
 tether:
@@ -156,6 +173,37 @@ tether:
   #                         # ownership key; every node reads both layouts, and sessions
   #                         # are written whole while a live node runs an older release.
   #                         # Once it is on, do not go back to such a release
+
+  # Keep large payloads out of the cell. A QoS 1 or 2 message, or a retained
+  # one, whose payload is over the threshold goes to the store in
+  # server.claim_store, compressed and encrypted, and the cell's log carries
+  # a reference to it. The node that delivers the message fetches it back, so
+  # subscribers get the bytes that were published. It needs the cluster.
+  claim_check:
+    enabled: false
+
+    # The payload size in bytes above which a message goes to the store, for
+    # a tenant whose limits set no claim_threshold. 0 means 512 KiB.
+    threshold: 0
+
+    # The master key: 32 random bytes in base64 (openssl rand -base64 32).
+    # Each tenant's payloads are sealed with a key derived from it, and every
+    # node of the cell needs the same one. Prefer the TETHER_CLAIM_KEY
+    # environment variable, which wins over this key.
+    encryption_key: ""
+    disable_encryption: false
+    disable_compression: false
+
+    # The bucket, for file:// and local:// stores. Empty means
+    # tether-claims. An s3 DSN names its own bucket, so leave it empty there.
+    bucket: ""
+
+    # The longest one fetch from the store may take. 0 means 5s.
+    fetch_timeout: 0s
+
+    # How often the cell deletes payloads nothing can read any more. 0 means
+    # 10m.
+    sweep_interval: 0s
 
   # Send each tenant's usage to Ledger, under the tenant's app_id and
   # external_id. Turning it on makes the binary run Ledger on the database

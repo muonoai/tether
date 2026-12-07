@@ -316,7 +316,30 @@ tether:
 
 Payloads are compressed with zstd and sealed with AES-256-GCM under a key derived for each tenant, and every object key carries its tenant, so a node won't fetch one tenant's object for another tenant's message. If a fetch fails, nothing is acked: a persistent session goes back to replaying from just before that message and tries again, a shared group hands the message back for later, and a retained message is fetched again in the background. A session that keeps no state (clean start) misses the message, as it would if its node couldn't deliver it at all. Log payloads stay as long as the log can hand out their reference, so once a whole hour of them is older than `log_max_age` plus two hours, the cell deletes it. Retained payloads go once no retained message points at them.
 
-The claim-check keeps large payloads off the log and out of the retained bucket, but it doesn't raise `max_packet_size` past what NATS carries, because a QoS 0 message still travels whole. The binary can't turn it on yet either: it has no Trove to hand the extension.
+The claim-check keeps large payloads off the log and out of the retained bucket, but it doesn't raise `max_packet_size` past what NATS carries, because a QoS 0 message still travels whole.
+
+The binary opens its own Trove from `server.claim_store.dsn`, on S3 (or anything that speaks the S3 API) or on local disk:
+
+```yaml
+server:
+  claim_store:
+    dsn: s3://eu-west-1/acme-tether-claims
+tether:
+  claim_check:
+    enabled: true
+```
+
+```sh
+export TETHER_CLAIM_KEY="$(openssl rand -base64 32)"   # the same on every node
+```
+
+With no key and secret in the DSN you get the AWS SDK's usual chain, so the `AWS_*` variables, `~/.aws` or the pod's role all work. For MinIO, or a DSN that does carry a secret, put the whole thing in `TETHER_CLAIM_STORE_DSN` and leave it out of the file:
+
+```sh
+export TETHER_CLAIM_STORE_DSN='s3://KEY:SECRET@us-east-1/tether-claims?endpoint=http://minio:9000&path_style=true'
+```
+
+The bucket comes from the DSN, and the node creates it when it's missing. If your role can't create buckets, make it beforehand: the node only needs to put, get, list and delete objects in it. `file:///var/lib/tether/claims` keeps the payloads on disk, which only works when every node of the cell sees the same directory, so it suits a cell on one host and not much else. `local://./data/claims` is the same thing relative to the working directory.
 
 ### PostgreSQL for a cell across hosts
 
@@ -434,6 +457,7 @@ tether:
 | `server.sqlite_path` | `./data/tether.db` | The SQLite file for tenants, devices, keys and roles. Used when the driver is `sqlite` |
 | `server.database.driver` | `sqlite` | `sqlite` or `postgres` (`postgresql` works too). See [PostgreSQL for a cell across hosts](#postgresql-for-a-cell-across-hosts) |
 | `server.database.dsn` | empty | The PostgreSQL connection string, needed with `postgres`. `TETHER_DATABASE_DSN` overrides it |
+| `server.claim_store.dsn` | empty | Where the claim-check keeps large payloads: `s3://REGION/BUCKET`, `file:///path` or `local://./path`. Needed with the claim-check on. `TETHER_CLAIM_STORE_DSN` overrides it |
 | `tether.base_path` | `/tether` | Prefix for every REST route |
 | `tether.disable_routes` | `false` | Mounts no REST routes. The broker still runs |
 | `tether.grove_database` | empty | Which grove database to use when the container holds more than one |
@@ -452,8 +476,9 @@ tether:
 | `tether.metering` | off | Send each tenant's usage to Ledger every `interval` (`60s`), under the keys in `features`. See [Billing and audit](#billing-and-audit) |
 | `tether.entitlements` | off | Refuse and disconnect, with 0x97, a tenant whose plan lacks one of `features` (`[tether.access]`), and answer its HTTP publishes with 403. Also `interval` (`60s`), `check_timeout` (`2s`) and `fail_open` (`10m`) |
 | `tether.audit` | off | Record the audit trail in Chronicle. Also `events` (every kind), `queue_size` (`10000`), `writers` (`4`) and `deny_window` (`1m`) |
+| `tether.claim_check` | off | Keep payloads over `threshold` (512 KiB) out of the cell. Also `encryption_key` (`TETHER_CLAIM_KEY` overrides it), `disable_encryption`, `disable_compression`, `bucket`, `fetch_timeout` (`5s`) and `sweep_interval` (`10m`). See [Large payloads](#large-payloads) |
 
-Environment variables aren't a config source, with three exceptions. `TETHER_ADMIN_TOKEN` is read from the environment and never from the file, so the secret stays out of anything you commit. `TETHER_DATABASE_DSN` sets `server.database.dsn` and beats the file. `TETHER_NODE_ID` sets `tether.cluster.node_id`, and `--node-id` beats it. The `dashboard:` section of the same file belongs to the Forge dashboard.
+Environment variables aren't a config source, with five exceptions. `TETHER_ADMIN_TOKEN` is read from the environment and never from the file, so the secret stays out of anything you commit. `TETHER_DATABASE_DSN` sets `server.database.dsn`, `TETHER_CLAIM_STORE_DSN` sets `server.claim_store.dsn` and `TETHER_CLAIM_KEY` sets `tether.claim_check.encryption_key`, and each beats the file. `TETHER_NODE_ID` sets `tether.cluster.node_id`, and `--node-id` beats it. The `dashboard:` section of the same file belongs to the Forge dashboard.
 
 In your own app the `tether:` block goes under `extensions.tether` (or a top-level `tether`) in the Forge config, and `WithConfig` and `WithBrokerConfig` layer over it.
 
@@ -462,7 +487,6 @@ In your own app the `tether:` block goes under `extensions.tether` (or a top-lev
 Everything in [Why Tether?](#why-tether) works on one node and in a cell. What isn't there yet:
 
 - More than one cell. A cell is one NATS deployment; spreading tenants over several cells comes later.
-- The claim-check in the binary. It works through the Forge extension in your own app, but the binary doesn't build a Trove yet.
 - `max_sessions` across a cell. Connection and rate limits already cover the whole cell, but `max_sessions` still counts per node.
 - Per-tenant caps on retained messages and subscriptions. A tenant can hold as many of either as its devices' grants allow, bounded only by the packet and topic limits.
 - A cell view in the dashboard. `overview.stats` reports one node at a time, and there's no page yet for the cell's nodes, its live rates or how much of its quota a tenant is using.
