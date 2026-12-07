@@ -6,6 +6,7 @@ import (
 	"github.com/muonoai/tether/broker"
 	"github.com/muonoai/tether/cluster"
 	"github.com/muonoai/tether/metering"
+	"github.com/muonoai/tether/pki"
 	"github.com/muonoai/tether/placement"
 	"github.com/muonoai/tether/tenantcfg"
 )
@@ -110,6 +111,16 @@ type Config struct {
 	// WithPlacement sets the same thing.
 	Placement placement.Config `json:"placement" yaml:"placement"`
 
+	// Certs turns on a CA per tenant that issues device client
+	// certificates, the admin routes that drive it, and login with those
+	// certificates on the TLS listener (which must have
+	// broker.tls.client_auth: request). Off while certs.enabled is false,
+	// the default, and then the certificate routes answer 501. On, it
+	// needs certs.encryption_key, 32 random bytes in base64 that seal every
+	// CA's private key; every node of a cell needs the same one. See
+	// pki.Config for the keys. WithCerts sets the same thing.
+	Certs pki.Config `json:"certs" yaml:"certs"`
+
 	// RequireConfig makes Register fail when the app's config has no
 	// tether section.
 	RequireConfig bool `json:"-" yaml:"-"`
@@ -118,8 +129,8 @@ type Config struct {
 // DefaultConfig returns the base path "/tether", broker.DefaultConfig (TCP on
 // :1883, 1 MiB packets, 7 day session cap, 1 KiB topics),
 // cluster.DefaultConfig (off), and metering, entitlements, audit and
-// placement at their packages' defaults (all off), and tenant config at
-// tenantcfg.DefaultConfig (off).
+// placement at their packages' defaults (all off), tenant config at
+// tenantcfg.DefaultConfig (off), and certs at pki.DefaultConfig (off).
 func DefaultConfig() Config {
 	return Config{
 		BasePath:     DefaultBasePath,
@@ -130,5 +141,6 @@ func DefaultConfig() Config {
 		Audit:        audit.DefaultConfig(),
 		TenantConfig: tenantcfg.DefaultConfig(),
 		Placement:    placement.DefaultConfig(),
+		Certs:        pki.DefaultConfig(),
 	}
 }

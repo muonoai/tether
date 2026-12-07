@@ -85,11 +85,16 @@ tether:
     # MQTT over WebSocket (subprotocol "mqtt", any path). Empty turns it off.
     websocket_address: ""
 
-    # MQTT over TLS. Off by default. To turn it on, uncomment all three keys.
+    # MQTT over TLS. Off by default. To turn it on, uncomment the first
+    # three keys. client_auth: request asks every client for a certificate
+    # and takes none too; a device that sends one issued by its tenant's CA
+    # (certs, below) logs in with it, and anyone else with their username
+    # and password as before. "off", the default, never asks.
     # tls:
     #   address: ":8883"
     #   cert_file: "/etc/tether/server.crt"
     #   key_file: "/etc/tether/server.key"
+    #   client_auth: "off"
 
     # Where sessions, subscriptions, in-flight messages and retained messages
     # persist (a Badger database). The directory is created when it is
@@ -332,6 +337,28 @@ tether:
     # change made in Vault directly reaches connections that never
     # reconnect.
     refresh_interval: 30s
+
+  # A CA for each tenant that issues device client certificates from a CSR,
+  # through POST /tether/v1/tenants/:id/ca and
+  # POST /tether/v1/tenants/:id/devices/:deviceId/certificates. A device logs
+  # in with its certificate on the TLS listener, which needs
+  # broker.tls.client_auth: request. Off, those routes answer 501.
+  certs:
+    enabled: false
+
+    # Seals every tenant CA's private key at rest (AES-256-GCM): 32 random
+    # bytes in base64 (openssl rand -base64 32). Every node of a cell needs
+    # the same one, and losing it loses every CA. Prefer the TETHER_CA_KEY
+    # environment variable, which wins over this key.
+    encryption_key: ""
+
+    # How long a new tenant CA is valid when the request names no validity.
+    ca_validity: 87600h
+
+    # How long a device certificate is valid when the request names none,
+    # and the most a request may ask for.
+    default_validity: 720h
+    max_validity: 8760h
 
 # The dashboard has its own section (dashboard:), and its auth is off by
 # default. While it is off, Tether's dashboard pages refuse every request

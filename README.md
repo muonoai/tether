@@ -566,7 +566,7 @@ tether:
 | `tether.disable_migrate` | `false` | Skips Tether's own table migration at startup, for when you run it some other way. Keysmith and warden still migrate theirs |
 | `tether.dashboard_operators` | `false` | Makes every signed-in dashboard user an operator, with every tenant in reach |
 | `tether.broker.tcp_address` | `:1883` | Plain MQTT. Empty turns it off |
-| `tether.broker.tls` | off | MQTT over TLS: `address`, `cert_file` and `key_file` |
+| `tether.broker.tls` | off | MQTT over TLS: `address`, `cert_file` and `key_file`, and `client_auth` (`off`, or `request` to ask each client for a certificate) |
 | `tether.broker.websocket_address` | off | MQTT over WebSocket, subprotocol `mqtt`, any path |
 | `tether.broker.data_dir` | `./data/sessions` | Sessions, subscriptions, in-flight and retained messages. Empty keeps them in memory |
 | `tether.broker.max_session_expiry` | `168h` | The longest session a client may ask for |
@@ -580,9 +580,10 @@ tether:
 | `tether.entitlements` | off | Refuse and disconnect, with 0x97, a tenant whose plan lacks one of `features` (`[tether.access]`), and answer its HTTP publishes with 403. Also `interval` (`60s`), `check_timeout` (`2s`) and `fail_open` (`10m`) |
 | `tether.audit` | off | Record the audit trail in Chronicle. Also `events` (every kind), `queue_size` (`10000`), `writers` (`4`) and `deny_window` (`1m`) |
 | `tether.tenant_config` | off | Per-tenant limit overrides and secrets in Vault. Also `cache_ttl` (`30s`), `retry_after` (`5s`), `timeout` (`2s`) and `refresh_interval` (`30s`). The binary runs Vault on its database when it's on. See [Per-tenant limits and secrets in Vault](#per-tenant-limits-and-secrets-in-vault) |
+| `tether.certs` | off | A CA per tenant that signs device client certificates. Also `encryption_key` (`TETHER_CA_KEY` overrides it), `ca_validity` (`87600h`), `default_validity` (`720h`) and `max_validity` (`8760h`). See [Can a device log in with a certificate?](#can-a-device-log-in-with-a-certificate) |
 | `tether.claim_check` | off | Keep payloads over `threshold` (512 KiB) out of the cell. Also `encryption_key` (`TETHER_CLAIM_KEY` overrides it), `disable_encryption`, `disable_compression`, `bucket`, `fetch_timeout` (`5s`) and `sweep_interval` (`10m`). See [Large payloads](#large-payloads) |
 
-Environment variables aren't a config source, with five exceptions. `TETHER_ADMIN_TOKEN` is read from the environment and never from the file, so the secret stays out of anything you commit. `TETHER_DATABASE_DSN` sets `server.database.dsn`, `TETHER_CLAIM_STORE_DSN` sets `server.claim_store.dsn` and `TETHER_CLAIM_KEY` sets `tether.claim_check.encryption_key`, and each beats the file. `TETHER_NODE_ID` sets `tether.cluster.node_id`, and `--node-id` beats it. The `dashboard:` section of the same file belongs to the Forge dashboard.
+Environment variables aren't a config source, with six exceptions. `TETHER_ADMIN_TOKEN` is read from the environment and never from the file, so the secret stays out of anything you commit. `TETHER_DATABASE_DSN` sets `server.database.dsn`, `TETHER_CLAIM_STORE_DSN` sets `server.claim_store.dsn`, `TETHER_CLAIM_KEY` sets `tether.claim_check.encryption_key` and `TETHER_CA_KEY` sets `tether.certs.encryption_key`, and each beats the file. `TETHER_NODE_ID` sets `tether.cluster.node_id`, and `--node-id` beats it. The `dashboard:` section of the same file belongs to the Forge dashboard.
 
 In your own app the `tether:` block goes under `extensions.tether` (or a top-level `tether`) in the Forge config, and `WithConfig` and `WithBrokerConfig` layer over it.
 
@@ -594,7 +595,8 @@ Everything in [Why Tether?](#why-tether) works on one node and in a cell. What i
 - `max_sessions` across a cell. Connection and rate limits already cover the whole cell, but `max_sessions` still counts per node.
 - Per-tenant caps on retained messages and subscriptions. A tenant can hold as many of either as its devices' grants allow, bounded only by the packet and topic limits.
 - The dashboard pages for the cell. The contract already answers `nodes.list`, `rates.get` and `quotas.get`, but forge-dashboard's Tether plugin doesn't draw them yet.
-- Webhooks, outbound bridges, client certificate auth and MQTT 5 re-authentication.
+- Webhooks, outbound bridges and MQTT 5 re-authentication.
+- Rotating a tenant's CA. A tenant gets one CA, and nothing replaces it yet. Device certificates renew from the same CA.
 
 We ran the Eclipse Paho interoperability suite against one node and against a three-node cell on 2 November 2026. MQTT 3.1.1 passed 8 of 10 tests on both. MQTT 5.0 passed 19 of 27 on one node and 22 of 27 in the cell. The one Tether bug it found, a delayed will that went missing in a cell, was fixed the same day, though we haven't rerun the suite since. Every other failure comes from the test harness, the suite's own Python client, mochi, or one of two things Tether doesn't do: a server keep alive, and topic aliases, which stay off so a client can't name a topic the ACL never checked. [`interop/RESULTS.md`](interop/RESULTS.md) goes through them test by test, and [`interop/README.md`](interop/README.md) shows you how to run it yourself.
 
@@ -612,7 +614,7 @@ There's no docs site for Tether yet. Every package with a public surface has an 
 | Understand the broker's hooks and limits | [`broker/llm.txt`](broker/llm.txt), [`limits/llm.txt`](limits/llm.txt) |
 | Run nodes as a cell | [`cluster/llm.txt`](cluster/llm.txt), [`extension/llm.txt`](extension/llm.txt) |
 | Meter usage, check entitlements or audit | [`metering/llm.txt`](metering/llm.txt), [`audit/llm.txt`](audit/llm.txt), [`extension/llm.txt`](extension/llm.txt) |
-| Plug in device keys or JWTs | [`auth/llm.txt`](auth/llm.txt), [`events/llm.txt`](events/llm.txt) |
+| Plug in device keys, JWTs or client certificates | [`auth/llm.txt`](auth/llm.txt), [`pki/llm.txt`](pki/llm.txt), [`events/llm.txt`](events/llm.txt) |
 | Write topic grants | [`perm/llm.txt`](perm/llm.txt), [`acl/llm.txt`](acl/llm.txt), [`topic/llm.txt`](topic/llm.txt) |
 
 ## FAQ
@@ -623,7 +625,11 @@ Create a tenant per customer and give each device a key under its tenant. Tether
 
 ### What happens to a connected device when I revoke its key?
 
-It's disconnected within moments, without waiting for it to reconnect. The same goes for deleting the device or disabling its tenant. If the device was pinned to a client ID, its session is deleted too.
+It's disconnected within moments, without waiting for it to reconnect. The same goes for deleting the device or disabling its tenant. If the device was pinned to a client ID, its session is deleted too. Revoking or deleting a device revokes its client certificates as well.
+
+### Can a device log in with a certificate?
+
+Yes, once you turn on `tether.certs` and set `tether.broker.tls.client_auth: request`. Each tenant gets its own CA (`POST /tether/v1/tenants/:id/ca`), and a device sends a CSR it signed with its own key to `POST /tether/v1/tenants/:id/devices/:deviceId/certificates`, so the private key never leaves it. The certificate names the tenant and the device, and when the device presents it in the TLS handshake Tether checks it against that tenant's CA and the record of what it issued, with no password at all. The device keeps the grants of its key's roles. Revoking a certificate disconnects the device on every node at once, and `require_cert` (or `PUT .../devices/:deviceId/auth`) makes Tether refuse the device's key from then on. The admin routes are in [`api/llm.txt`](api/llm.txt).
 
 ### Does Tether support MQTT 5?
 

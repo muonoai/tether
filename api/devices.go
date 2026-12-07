@@ -41,9 +41,11 @@ type provisionRequest struct {
 	ExpiresAt *time.Time `json:"expires_at,omitempty"`
 }
 
-// listDevicesRequest is GET /v1/tenants/:tenantId/devices.
+// listDevicesRequest is GET /v1/tenants/:tenantId/devices. ClientID keeps
+// only the devices pinned to that client ID.
 type listDevicesRequest struct {
 	TenantID string `path:"tenantId"`
+	ClientID string `query:"client_id" optional:"true"`
 	Limit    int    `query:"limit" optional:"true"`
 	Offset   int    `query:"offset" optional:"true"`
 }
@@ -140,7 +142,7 @@ func (a *API) listDevices(c forge.Context, req *listDevicesRequest) (*list[*devi
 		return nil, mapError(err)
 	}
 
-	ds, err := a.Devices.List(c.Context(), device.ListFilter{TenantID: tn.ID, Limit: limit, Offset: offset})
+	ds, err := a.Devices.List(c.Context(), device.ListFilter{TenantID: tn.ID, ClientID: req.ClientID, Limit: limit, Offset: offset})
 	if err != nil {
 		return nil, a.fail("list devices", err)
 	}

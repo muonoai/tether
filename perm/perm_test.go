@@ -872,3 +872,31 @@ func TestSystemRolesAreReadOnly(t *testing.T) {
 	assert.Equal(t, []string{"a/#"}, got.Publish, "and its grants are unchanged")
 	assert.Empty(t, e.rec.calls())
 }
+
+// A certificate's grants are the roles on its device's key, never anything
+// assigned to its serial.
+func TestLoadCertificateUsesTheDeviceKey(t *testing.T) {
+	t.Parallel()
+
+	e := newEnv(t)
+	e.createRole(t, "device", "", tetherMD([]string{"hub/%c/up"}, nil))
+	e.createRole(t, "other", "", tetherMD([]string{"elsewhere"}, nil))
+	e.assign(t, "device")
+	e.assignKind(t, warden.SubjectAPIKey, "8f00aa", "other")
+
+	l := perm.NewLoader(e.eng)
+
+	rules, roleIDs, err := l.Load(t.Context(), &auth.Identity{
+		Tenant: e.ten, PrincipalKind: auth.PrincipalKindCertificate, PrincipalID: "8f00aa", KeyID: testKey,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, []string{"hub/%c/up"}, rules.Publish)
+	assert.Equal(t, []string{e.roleID(t, "device")}, roleIDs)
+
+	_, _, err = l.Load(t.Context(), &auth.Identity{Tenant: e.ten, PrincipalKind: auth.PrincipalKindCertificate, PrincipalID: "8f00aa"})
+	require.ErrorIs(t, err, auth.ErrNotAuthorized, "a certificate with no device key holds nothing")
+
+	kind, ok := perm.SubjectKind(auth.PrincipalKindCertificate)
+	assert.True(t, ok)
+	assert.Equal(t, warden.SubjectAPIKey, kind)
+}

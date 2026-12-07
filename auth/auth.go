@@ -3,6 +3,7 @@ package auth
 
 import (
 	"context"
+	"crypto/x509"
 	"errors"
 	"time"
 
@@ -40,8 +41,14 @@ var (
 	ErrRateLimited = errors.New("tether/auth: rate limited")
 )
 
-// PrincipalKindAPIKey is the Identity.PrincipalKind of a keysmith key.
-const PrincipalKindAPIKey = "api_key"
+const (
+	// PrincipalKindAPIKey is the Identity.PrincipalKind of a keysmith key.
+	PrincipalKindAPIKey = "api_key"
+
+	// PrincipalKindCertificate is the Identity.PrincipalKind of a client
+	// certificate a tenant's CA issued. Its PrincipalID is the serial.
+	PrincipalKindCertificate = "certificate"
+)
 
 // Credentials are the values from an MQTT CONNECT packet.
 type Credentials struct {
@@ -57,6 +64,13 @@ type Credentials struct {
 	// Remote is the peer's network address, for logs.
 	Remote string
 
+	// PeerCertificates is the client certificate chain the peer presented
+	// in the TLS handshake, leaf first, as crypto/tls parsed it. It is
+	// empty on a plain listener and on a TLS listener that does not ask for
+	// one. Nothing has verified it: the CA is per tenant, so the
+	// certificate authenticator does (Certificates).
+	PeerCertificates []*x509.Certificate
+
 	// SkipClientIDPin makes the authenticator ignore the device's client ID
 	// pin. Set it only in a non-MQTT caller that has no client ID to offer
 	// (the HTTP publish endpoint), and read the pin from Identity.ClientID.
@@ -70,11 +84,19 @@ type Identity struct {
 	// Tenant is the tenant the principal connects as.
 	Tenant *tenant.Tenant
 
-	// PrincipalKind says what PrincipalID names, "api_key" for keysmith.
+	// PrincipalKind says what PrincipalID names: "api_key" for keysmith,
+	// "certificate" for a client certificate.
 	PrincipalKind string
 
-	// PrincipalID identifies the principal. For keysmith it is the key ID.
+	// PrincipalID identifies the principal. For keysmith it is the key ID,
+	// for a certificate its serial in hex.
 	PrincipalID string
+
+	// KeyID is the keysmith key ID of the device the principal maps to,
+	// the warden subject its roles are assigned to. For a keysmith key it
+	// is PrincipalID; for a certificate it is the device's key, whose
+	// roles grant the connection. Empty for a JWT.
+	KeyID string
 
 	// Username is the MQTT username the principal authenticated with.
 	Username string

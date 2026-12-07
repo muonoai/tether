@@ -44,6 +44,12 @@ type Services struct {
 	// (PUT /v1/tenants/:tenantId/cell). Nil mounts none of those routes.
 	Cells *service.Cells
 
+	// Certificates serves the tenant CAs and the devices' client
+	// certificates (/v1/tenants/:tenantId/ca, .../certificates, PUT
+	// .../devices/:deviceId/auth). Nil keeps the routes, and they answer
+	// 501: client certificates are off.
+	Certificates *service.Certificates
+
 	Roles  *perm.Roles
 	Broker *broker.Broker
 
@@ -110,6 +116,7 @@ func Register(admin, public forge.Router, s Services) error {
 		a.registerRoles(admin),
 		a.registerClients(admin),
 		a.registerCells(admin),
+		a.registerCertificates(admin),
 		a.registerRelease(admin),
 		a.registerPublish(public),
 	)

@@ -193,11 +193,12 @@ func NewLoader(eng *warden.Engine, opts ...LoaderOption) *Loader {
 
 // SubjectKind returns the warden subject kind that holds the role assignments
 // of an identity whose [auth.Identity.PrincipalKind] is principalKind: API
-// keys, users and service accounts. Any other kind, "agent" and "workload"
-// included, returns false: such a principal cannot connect.
+// keys, users and service accounts. A client certificate's roles are its
+// device's, assigned to the device's API key. Any other kind, "agent" and
+// "workload" included, returns false: such a principal cannot connect.
 func SubjectKind(principalKind string) (warden.SubjectKind, bool) {
 	switch principalKind {
-	case auth.PrincipalKindAPIKey:
+	case auth.PrincipalKindAPIKey, auth.PrincipalKindCertificate:
 		return warden.SubjectAPIKey, true
 	case auth.PrincipalKindUser:
 		return warden.SubjectUser, true
@@ -211,6 +212,9 @@ func SubjectKind(principalKind string) (warden.SubjectKind, bool) {
 // Load returns the merged topic grants of every role the identity's
 // principal holds, inherited roles included, and the IDs of those roles. The
 // principal is an API key, a user or a service account; see [SubjectKind].
+// For a client certificate it is the device's API key, [auth.Identity.KeyID],
+// and a certificate identity without one is refused with
+// [auth.ErrNotAuthorized].
 //
 // Roles are resolved in the identity's tenant by warden's SubjectRoles, which
 // walks namespace ancestors and parent roles and leaves out expired and
@@ -241,11 +245,23 @@ func (l *Loader) Load(ctx context.Context, ident *auth.Identity) (acl.Rules, []s
 		return acl.Rules{}, nil, fmt.Errorf("%w: perm: principal kind %q cannot hold grants", auth.ErrNotAuthorized, ident.PrincipalKind)
 	}
 
+	subject := ident.PrincipalID
+	if ident.PrincipalKind == auth.PrincipalKindCertificate {
+		// A certificate's grants are its device's: the roles on the
+		// device's key. It shares that key's cache entry, so a role change
+		// on the key reaches both.
+		if ident.KeyID == "" {
+			return acl.Rules{}, nil, fmt.Errorf("%w: perm: certificate identity has no device key", auth.ErrNotAuthorized)
+		}
+
+		subject = ident.KeyID
+	}
+
 	t := ident.Tenant
-	k := cacheKey{tenantKey: tenantKey{appID: t.AppID, externalID: t.ExternalID}, kind: kind, principalID: ident.PrincipalID}
+	k := cacheKey{tenantKey: tenantKey{appID: t.AppID, externalID: t.ExternalID}, kind: kind, principalID: subject}
 
 	return l.cache.load(ctx, k, func() (acl.Rules, []string, error) {
-		return l.load(ctx, t, kind, ident.PrincipalID)
+		return l.load(ctx, t, kind, subject)
 	})
 }
 

@@ -325,11 +325,16 @@ func (e *Extension) Start(ctx context.Context) error {
 	tenants := service.NewTenants(st, append(e.placementTenantOptions(), prod.tenantsOption(), tcfg.tenantsOption())...)
 	prod.bindTenants(tenants)
 	authn := auth.NewKeysmith(ks, tenants, st)
+	crt := e.newCerts(st, tenants)
 
 	connectAuth, err := e.connectAuth(authn, tenants)
 	if err != nil {
 		return err
 	}
+
+	// A CONNECT that presents a client certificate is judged by it; any
+	// other goes on to the JWT and key chain as before.
+	connectAuth = crt.connectAuth(connectAuth)
 
 	loader := perm.NewLoader(wd, perm.WithLogger(slogger))
 	limiter := limits.New()
@@ -381,12 +386,21 @@ func (e *Extension) Start(ctx context.Context) error {
 	// Until Start the reactor's broker calls do nothing. In a cell the
 	// reactor sends every change through the control bus and applies what
 	// comes back.
-	reactor, err := newReactor(authn, b, ctl, slogger)
+	reactor, err := newReactor(crt.evict(authn), b, ctl, slogger)
 	if err != nil {
 		cl.close()
 		prod.abort(ctx)
 
 		return err
+	}
+
+	// Certificate revokes and cert_required changes go through the same
+	// reactor as key revokes, so they reach every node of a cell.
+	if err := crt.bindService(e.config.Certs, st, tenants, reactor); err != nil {
+		cl.close()
+		prod.abort(ctx)
+
+		return fmt.Errorf("tether: certs: %w", err)
 	}
 
 	e.ksPlugin.Bind(reactor)
@@ -395,7 +409,8 @@ func (e *Extension) Start(ctx context.Context) error {
 	services := &api.Services{
 		Tenants: tenants,
 		Devices: service.NewDevices(st, tenants, ks, service.NewWardenRoles(wd),
-			service.WithSessions(b), service.WithLogger(slogger)),
+			service.WithSessions(b), service.WithLogger(slogger), crt.devicesOption()),
+		Certificates:      crt.api(),
 		Cells:             service.NewCells(st),
 		Roles:             perm.NewRoles(wd),
 		Broker:            b,
@@ -495,13 +510,14 @@ func (e *Extension) Start(ctx context.Context) error {
 }
 
 // newReactor returns the handler the plugins report to: a cluster reactor on
-// ctl in a cell, the local one otherwise.
-func newReactor(authn *auth.Keysmith, b *broker.Broker, ctl *cluster.Control, log *slog.Logger) (events.Handler, error) {
+// ctl in a cell, the local one otherwise. evict drops a key ID or a
+// certificate serial from the authenticators' caches.
+func newReactor(evict func(string), b *broker.Broker, ctl *cluster.Control, log *slog.Logger) (events.Handler, error) {
 	if ctl == nil {
-		return events.NewReactor(authn.Evict, b), nil
+		return events.NewReactor(evict, b), nil
 	}
 
-	r, err := events.NewClusterReactor(authn.Evict, b, ctl, log)
+	r, err := events.NewClusterReactor(evict, b, ctl, log)
 	if err != nil {
 		return nil, fmt.Errorf("tether: %w", err)
 	}

@@ -1,6 +1,7 @@
 package postgres
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"time"
@@ -10,6 +11,7 @@ import (
 	"github.com/muonoai/tether/cell"
 	"github.com/muonoai/tether/device"
 	"github.com/muonoai/tether/id"
+	"github.com/muonoai/tether/pki"
 	"github.com/muonoai/tether/tenant"
 )
 
@@ -45,15 +47,39 @@ type cellModel struct {
 type deviceModel struct {
 	grove.BaseModel `grove:"table:tether_devices"`
 
-	ID        string    `grove:"id,pk"`
-	TenantID  string    `grove:"tenant_id,notnull"`
-	Name      string    `grove:"name,notnull"`
-	KeyID     string    `grove:"key_id,notnull"`
-	ClientID  string    `grove:"client_id,notnull"`
-	Roles     string    `grove:"roles,notnull"`    // JSON array, or null
-	Metadata  string    `grove:"metadata,notnull"` // JSON object, or null
-	CreatedAt time.Time `grove:"created_at,notnull"`
-	UpdatedAt time.Time `grove:"updated_at,notnull"`
+	ID           string    `grove:"id,pk"`
+	TenantID     string    `grove:"tenant_id,notnull"`
+	Name         string    `grove:"name,notnull"`
+	KeyID        string    `grove:"key_id,notnull"`
+	ClientID     string    `grove:"client_id,notnull"`
+	Roles        string    `grove:"roles,notnull"`    // JSON array, or null
+	Metadata     string    `grove:"metadata,notnull"` // JSON object, or null
+	CertRequired bool      `grove:"cert_required,notnull"`
+	CreatedAt    time.Time `grove:"created_at,notnull"`
+	UpdatedAt    time.Time `grove:"updated_at,notnull"`
+}
+
+type caModel struct {
+	grove.BaseModel `grove:"table:tether_tenant_cas"`
+
+	TenantID     string    `grove:"tenant_id,pk"`
+	Certificate  string    `grove:"certificate,notnull"`
+	EncryptedKey string    `grove:"encrypted_key,notnull"` // base64
+	CreatedAt    time.Time `grove:"created_at,notnull"`
+}
+
+type certificateModel struct {
+	grove.BaseModel `grove:"table:tether_certificates"`
+
+	TenantID      string     `grove:"tenant_id,pk"`
+	Serial        string     `grove:"serial,pk"`
+	DeviceID      string     `grove:"device_id,notnull"`
+	Fingerprint   string     `grove:"fingerprint,notnull"`
+	NotBefore     time.Time  `grove:"not_before,notnull"`
+	NotAfter      time.Time  `grove:"not_after,notnull"`
+	CreatedAt     time.Time  `grove:"created_at,notnull"`
+	RevokedAt     *time.Time `grove:"revoked_at"`
+	RevokedReason string     `grove:"revoked_reason,notnull"`
 }
 
 // normalize returns t as UTC truncated to microseconds, the precision
@@ -119,15 +145,16 @@ func deviceToModel(d *device.Device, created, updated time.Time) (*deviceModel, 
 	}
 
 	return &deviceModel{
-		ID:        d.ID.String(),
-		TenantID:  d.TenantID.String(),
-		Name:      d.Name,
-		KeyID:     d.KeyID,
-		ClientID:  d.ClientID,
-		Roles:     string(roles),
-		Metadata:  string(metadata),
-		CreatedAt: created,
-		UpdatedAt: updated,
+		ID:           d.ID.String(),
+		TenantID:     d.TenantID.String(),
+		Name:         d.Name,
+		KeyID:        d.KeyID,
+		ClientID:     d.ClientID,
+		Roles:        string(roles),
+		Metadata:     string(metadata),
+		CertRequired: d.CertRequired,
+		CreatedAt:    created,
+		UpdatedAt:    updated,
 	}, nil
 }
 
@@ -153,15 +180,16 @@ func deviceFromModel(m *deviceModel) (*device.Device, error) {
 	}
 
 	return &device.Device{
-		ID:        did,
-		TenantID:  tid,
-		Name:      m.Name,
-		KeyID:     m.KeyID,
-		ClientID:  m.ClientID,
-		Roles:     roles,
-		Metadata:  metadata,
-		CreatedAt: m.CreatedAt.UTC(),
-		UpdatedAt: m.UpdatedAt.UTC(),
+		ID:           did,
+		TenantID:     tid,
+		Name:         m.Name,
+		KeyID:        m.KeyID,
+		ClientID:     m.ClientID,
+		Roles:        roles,
+		Metadata:     metadata,
+		CertRequired: m.CertRequired,
+		CreatedAt:    m.CreatedAt.UTC(),
+		UpdatedAt:    m.UpdatedAt.UTC(),
 	}, nil
 }
 
@@ -183,4 +211,77 @@ func cellFromModel(m *cellModel) (*cell.Cell, error) {
 		CreatedAt:       m.CreatedAt.UTC(),
 		UpdatedAt:       m.UpdatedAt.UTC(),
 	}, nil
+}
+
+func caToModel(c *pki.CA, created time.Time) *caModel {
+	return &caModel{
+		TenantID:     c.TenantID.String(),
+		Certificate:  c.CertificatePEM,
+		EncryptedKey: base64.StdEncoding.EncodeToString(c.EncryptedKey),
+		CreatedAt:    created,
+	}
+}
+
+func caFromModel(m *caModel) (*pki.CA, error) {
+	tid, err := id.ParseTenantID(m.TenantID)
+	if err != nil {
+		return nil, fmt.Errorf("tenant ID %q of CA: %w", m.TenantID, err)
+	}
+
+	key, err := base64.StdEncoding.DecodeString(m.EncryptedKey)
+	if err != nil {
+		return nil, fmt.Errorf("key of CA %s: %w", m.TenantID, err)
+	}
+
+	return &pki.CA{TenantID: tid, CertificatePEM: m.Certificate, EncryptedKey: key, CreatedAt: m.CreatedAt.UTC()}, nil
+}
+
+func certificateToModel(c *pki.Certificate) *certificateModel {
+	m := &certificateModel{
+		TenantID:      c.TenantID.String(),
+		Serial:        c.Serial,
+		DeviceID:      c.DeviceID.String(),
+		Fingerprint:   c.FingerprintSHA256,
+		NotBefore:     normalize(c.NotBefore),
+		NotAfter:      normalize(c.NotAfter),
+		CreatedAt:     normalize(c.CreatedAt),
+		RevokedReason: c.RevokedReason,
+	}
+
+	if c.RevokedAt != nil {
+		at := normalize(*c.RevokedAt)
+		m.RevokedAt = &at
+	}
+
+	return m
+}
+
+func certificateFromModel(m *certificateModel) (*pki.Certificate, error) {
+	tid, err := id.ParseTenantID(m.TenantID)
+	if err != nil {
+		return nil, fmt.Errorf("tenant ID %q of certificate %s: %w", m.TenantID, m.Serial, err)
+	}
+
+	did, err := id.ParseDeviceID(m.DeviceID)
+	if err != nil {
+		return nil, fmt.Errorf("device ID %q of certificate %s: %w", m.DeviceID, m.Serial, err)
+	}
+
+	c := &pki.Certificate{
+		Serial:            m.Serial,
+		TenantID:          tid,
+		DeviceID:          did,
+		FingerprintSHA256: m.Fingerprint,
+		NotBefore:         m.NotBefore.UTC(),
+		NotAfter:          m.NotAfter.UTC(),
+		CreatedAt:         m.CreatedAt.UTC(),
+		RevokedReason:     m.RevokedReason,
+	}
+
+	if m.RevokedAt != nil {
+		at := m.RevokedAt.UTC()
+		c.RevokedAt = &at
+	}
+
+	return c, nil
 }

@@ -35,7 +35,8 @@ The root package is `tether`: the version and the sentinel errors. The rest foll
 
 - `broker/`: the mochi server, the Tether hook (tenancy, ACL, limits, session expiry), admin operations and the reactions to key and role changes.
 - `api/`: the admin REST API and the device HTTP publish endpoint.
-- `auth/`: keysmith device keys, authsome JWTs and the chain between them.
+- `auth/`: keysmith device keys, authsome JWTs, client certificates and the chain between them.
+- `pki/`: the CA per tenant that signs device client certificates, and its records.
 - `events/`: the keysmith and warden plugins and the reactor that applies their events to the broker.
 - `perm/`: warden roles and their topic grants, and the loader the broker uses.
 - `service/`: tenant and device management on top of a store, keysmith and warden.
@@ -63,6 +64,8 @@ Everything goes through grove's orchestrator, which takes a lock first (an advis
 ### Auth and permissions
 
 The way an MQTT client proves who it is stays the same everywhere. The username is the keysmith key ID (`akey_...`) and the password is the raw key. Device keys use the keysmith prefix `tdk`, the environment `live`, and carry the device ID in the metadata key `tether_device_id`.
+
+A device can also log in with a client certificate its tenant's CA issued, on the TLS listener with `client_auth: request` (`auth.Certificates`, put in front of the rest with `auth.WithClientCertificates`). A CONNECT that presents a certificate is judged by it alone. The CA key is sealed with `certs.encryption_key`.
 
 Users and service accounts can also connect with an authsome JWT as the password (`auth.NewJWT`, joined to keysmith by `auth.Chain`). The username is the token's `sub`, the tenant comes from its `app_id` and `org_id`, and `iss` and `aud` are checked here because authsome's validator skips them. Never accept an HMAC algorithm or `none`, and never fetch the JWKS outside the single-flight cache in `auth/jwks.go`.
 

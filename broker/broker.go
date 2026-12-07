@@ -412,7 +412,14 @@ func (b *Broker) setup(ctx context.Context, srv *mqtt.Server) error {
 			return fmt.Errorf("tether/broker: listen tls: %w", err)
 		}
 
-		ln := tls.NewListener(lingerListener{raw}, &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS12})
+		tcfg := &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS12}
+		if b.cfg.TLS.ClientAuthRequested() {
+			// Asked for, never checked here: the CA that must have signed
+			// it depends on the tenant, which only the certificate says.
+			tcfg.ClientAuth = tls.RequestClientCert
+		}
+
+		ln := tls.NewListener(lingerListener{raw}, tcfg)
 		if err := b.addListener(srv, listeners.NewNet("tls", ln), ln); err != nil {
 			return err
 		}

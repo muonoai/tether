@@ -60,6 +60,15 @@ const (
 	ActionCellCreate      = "admin.cell.create"
 	ActionCellUpdate      = "admin.cell.update"
 	ActionCellDelete      = "admin.cell.delete"
+
+	// ActionCACreate is a tenant's client certificate CA made.
+	ActionCACreate = "admin.ca.create"
+	// ActionCertificateIssue is a device's client certificate signed.
+	ActionCertificateIssue = "admin.certificate.issue"
+	// ActionCertificateRevoke is a client certificate revoked.
+	ActionCertificateRevoke = "admin.certificate.revoke"
+	// ActionDeviceAuth is a device's cert_required set or cleared.
+	ActionDeviceAuth = "admin.device.auth"
 )
 
 // Event kinds, what Config.Events lists.
@@ -125,6 +134,16 @@ func TenantUpdated(tenantID string, enabled *bool, limitsChanged bool) Event {
 
 	return ev
 }
+
+// Meta keys of the certificate actions: the certificate's serial (on
+// admin.certificate.issue once it succeeded, and on
+// admin.certificate.revoke), and the device's new cert_required (on
+// admin.device.auth, and on an admin.certificate.issue that asked to set
+// it).
+const (
+	MetaSerial       = "serial"
+	MetaCertRequired = "cert_required"
+)
 
 // MetaRemoved is true on an admin.tenant.limits event that removed the
 // tenant's own limit overrides, false on one that set them.

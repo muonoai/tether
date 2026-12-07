@@ -2,6 +2,12 @@ package events_test
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"encoding/base64"
+	"encoding/pem"
 	"fmt"
 	"log/slog"
 	"slices"
@@ -24,6 +30,7 @@ import (
 	"github.com/muonoai/tether/events"
 	"github.com/muonoai/tether/id"
 	"github.com/muonoai/tether/perm"
+	"github.com/muonoai/tether/pki"
 	"github.com/muonoai/tether/scope"
 	"github.com/muonoai/tether/service"
 	"github.com/muonoai/tether/store/memory"
@@ -36,17 +43,22 @@ import (
 type node struct {
 	b       *broker.Broker
 	addr    string
+	tlsAddr string
 	tenants *service.Tenants
 	devices *service.Devices
+	certs   *service.Certificates
 	roles   *perm.Roles
 	loader  *perm.Loader
 }
 
-// cellEnv is a cell of two nodes over a three-server NATS cluster.
+// cellEnv is a cell of two nodes over a three-server NATS cluster. Every
+// node also has a TLS listener that asks for client certificates, and
+// certificates on, sharing one CA key as a cell must.
 type cellEnv struct {
 	nodes  []*node
 	tenant *tenant.Tenant
 	wd     *warden.Engine // node 0's, for creating roles
+	roots  *x509.CertPool // trusts the nodes' TLS listener
 }
 
 func newCellEnv(t *testing.T) *cellEnv {
@@ -63,7 +75,10 @@ func newCellEnv(t *testing.T) *cellEnv {
 	tn, err := service.NewTenants(st).Create(t.Context(), service.CreateTenantInput{AppID: testApp, ExternalID: testOrg, Name: "Acme"})
 	require.NoError(t, err)
 
-	env := &cellEnv{tenant: tn}
+	certFile, keyFile, roots := serverCert(t)
+	pcfg := pki.Config{EncryptionKey: base64.StdEncoding.EncodeToString(randomBytes(t, pki.KeySize))}
+
+	env := &cellEnv{tenant: tn, roots: roots}
 
 	const nodes = 2
 
@@ -100,6 +115,7 @@ func newCellEnv(t *testing.T) *cellEnv {
 
 		bcfg := broker.DefaultConfig()
 		bcfg.TCPAddress = "127.0.0.1:0"
+		bcfg.TLS = &broker.TLSConfig{Address: "127.0.0.1:0", CertFile: certFile, KeyFile: keyFile, ClientAuth: broker.ClientAuthRequest}
 
 		ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 		conn, err := cluster.Connect(ctx, ccfg, slog.New(slog.DiscardHandler))
@@ -134,6 +150,7 @@ func newCellEnv(t *testing.T) *cellEnv {
 
 		tenants := service.NewTenants(st)
 		authn := auth.NewKeysmith(km, tenants, st)
+		certAuth := auth.NewCertificates(st, st, tenants)
 
 		// The order the extension wires it in: the tenant eviction first,
 		// then the broker's handlers (New), then the reactor's, then Start.
@@ -149,13 +166,19 @@ func newCellEnv(t *testing.T) *cellEnv {
 		loader := perm.NewLoader(wd)
 
 		b, err := broker.New(bcfg, broker.Deps{
-			Auth:    authn,
+			Auth:    auth.WithClientCertificates(certAuth, authn),
 			Perms:   loader,
 			Cluster: &broker.Cluster{Conn: conn, Config: ccfg, Control: ctl},
 		})
 		require.NoError(t, err)
 
-		reactor, err := events.NewClusterReactor(authn.Evict, b, ctl, nil)
+		reactor, err := events.NewClusterReactor(func(principal string) {
+			authn.Evict(principal)
+			certAuth.Evict(principal)
+		}, b, ctl, nil)
+		require.NoError(t, err)
+
+		certs, err := service.NewCertificates(st, tenants, pcfg, service.WithInvalidator(reactor))
 		require.NoError(t, err)
 
 		ks.Bind(reactor)
@@ -169,8 +192,10 @@ func newCellEnv(t *testing.T) *cellEnv {
 		env.nodes = append(env.nodes, &node{
 			b:       b,
 			addr:    b.Addr().String(),
+			tlsAddr: b.TLSAddr().String(),
 			tenants: tenants,
-			devices: service.NewDevices(st, tenants, km, service.NewWardenRoles(wd)),
+			devices: service.NewDevices(st, tenants, km, service.NewWardenRoles(wd), service.WithCertificates(certs)),
+			certs:   certs,
 			roles:   perm.NewRoles(wd),
 			loader:  loader,
 		})
@@ -219,6 +244,54 @@ func TestRevokeDisconnectsOnEveryNode(t *testing.T) {
 	require.Error(t, err)
 	require.NotNil(t, ca)
 	assert.Equal(t, byte(0x86), ca.ReasonCode, "B's validation cache dropped the key")
+}
+
+// A device connected to node B with its client certificate is disconnected
+// when the certificate is revoked through node A, and B refuses it after
+// that; cert_required set through A closes the device's key connection on B
+// and B refuses the key.
+func TestCertificateRevokeOnEveryNode(t *testing.T) {
+	c := newCellEnv(t)
+	c.role(t, "dev", acl.Rules{Subscribe: []string{"cmd/#"}})
+
+	creds, err := c.nodes[0].devices.Provision(t.Context(), c.tenant.ID, service.ProvisionInput{Name: "hub", ClientID: "hub-1", Roles: []string{"dev"}})
+	require.NoError(t, err)
+
+	keyOnB := mustConnect(t, c.nodes[1].addr, "hub-1", creds)
+
+	_, err = c.nodes[0].certs.CreateCA(t.Context(), c.tenant.ID, service.CreateCAInput{})
+	require.NoError(t, err)
+
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+
+	csr, err := x509.CreateCertificateRequest(rand.Reader, &x509.CertificateRequest{}, key)
+	require.NoError(t, err)
+
+	issued, err := c.nodes[0].certs.Issue(t.Context(), c.tenant.ID, creds.Device.ID, service.IssueInput{
+		CSRPEM:      string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE REQUEST", Bytes: csr})),
+		RequireCert: true,
+	})
+	require.NoError(t, err)
+
+	assert.Equal(t, byte(0x98), disconnectedWithin(t, keyOnB, 2*time.Second), "require_cert reached B")
+
+	_, ca, err := connect(t, c.nodes[1].addr, "hub-1", creds.Username, creds.Password)
+	refusedWith(t, 0x87, ca, err)
+
+	cert := pair(t, []byte(issued.ChainPEM), key)
+
+	onB, _, err := connectTLS(t, c.nodes[1].tlsAddr, c.roots, &cert, "hub-1", "", "")
+	require.NoError(t, err)
+	require.Equal(t, []byte{1}, subscribe(t, onB, "cmd/#"))
+
+	_, err = c.nodes[0].certs.Revoke(t.Context(), c.tenant.ID, issued.Serial, "stolen")
+	require.NoError(t, err)
+
+	assert.Equal(t, byte(0x98), disconnectedWithin(t, onB, 2*time.Second), "the revoke reached B")
+
+	_, ca, err = connectTLS(t, c.nodes[1].tlsAddr, c.roots, &cert, "hub-1", "", "")
+	refusedWith(t, 0x86, ca, err)
 }
 
 // A role narrowed through node A's warden engine prunes the subscriptions

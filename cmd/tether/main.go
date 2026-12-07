@@ -376,6 +376,10 @@ func run(args []string, getenv func(string) string, stdout, stderr io.Writer) er
 		return cerr
 	}
 
+	if cerr := applyCerts(&cfg, getenv(caKeyEnv)); cerr != nil {
+		return cerr
+	}
+
 	app, closeDB, err := newApp(cfg, token, *insecure, configSource(path)...)
 	if err != nil {
 		return err

@@ -15,6 +15,7 @@ import (
 	"github.com/muonoai/tether/cell"
 	"github.com/muonoai/tether/device"
 	"github.com/muonoai/tether/id"
+	"github.com/muonoai/tether/pki"
 	"github.com/muonoai/tether/store"
 	"github.com/muonoai/tether/tenant"
 )
@@ -43,8 +44,14 @@ type Store struct {
 	devices map[string]*device.Device
 	byKey   map[string]string
 
+	// cas is keyed by tenant ID, certs by tenant ID and serial.
+	cas   map[string]*pki.CA
+	certs map[certKey]*pki.Certificate
+
 	closed bool
 }
+
+type certKey struct{ tenantID, serial string }
 
 // New returns an empty Store.
 func New() *Store {
@@ -55,6 +62,8 @@ func New() *Store {
 		cells:     make(map[string]*cell.Cell),
 		devices:   make(map[string]*device.Device),
 		byKey:     make(map[string]string),
+		cas:       make(map[string]*pki.CA),
+		certs:     make(map[certKey]*pki.Certificate),
 	}
 }
 
@@ -568,6 +577,7 @@ func (s *Store) UpdateDevice(ctx context.Context, d *device.Device) error {
 	}
 
 	d.CreatedAt = old.CreatedAt
+	d.CertRequired = old.CertRequired
 	d.UpdatedAt = now()
 
 	if old.KeyID != d.KeyID {
@@ -578,6 +588,26 @@ func (s *Store) UpdateDevice(ctx context.Context, d *device.Device) error {
 	s.devices[key] = cloneDevice(d)
 
 	return nil
+}
+
+// SetCertRequired implements device.Store.
+func (s *Store) SetCertRequired(ctx context.Context, tenantID id.TenantID, deviceID id.DeviceID, required bool) (*device.Device, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	d, ok := s.devices[deviceID.String()]
+	if !ok || d.TenantID != tenantID {
+		return nil, opErr("set cert required", tether.ErrNotFound, deviceID.String())
+	}
+
+	d.CertRequired = required
+	d.UpdatedAt = now()
+
+	return cloneDevice(d), nil
 }
 
 // DeleteDevice implements device.Store.
@@ -616,7 +646,7 @@ func (s *Store) ListDevices(ctx context.Context, f device.ListFilter) ([]*device
 	all := make([]*device.Device, 0)
 
 	for _, d := range s.devices {
-		if d.TenantID == f.TenantID {
+		if d.TenantID == f.TenantID && (f.ClientID == "" || d.ClientID == f.ClientID) {
 			all = append(all, cloneDevice(d))
 		}
 	}
@@ -655,6 +685,188 @@ func (s *Store) CountDevices(ctx context.Context, tenantID id.TenantID) (int, er
 	}
 
 	return n, nil
+}
+
+// ── Certificates ────────────────────────────────────────
+
+// CreateCA implements pki.Store.
+func (s *Store) CreateCA(ctx context.Context, c *pki.CA) error {
+	const op = "create CA"
+
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+
+	if err := c.Validate(); err != nil {
+		return opErr(op, tether.ErrInvalidInput, err.Error())
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	key := c.TenantID.String()
+	if _, ok := s.cas[key]; ok {
+		return opErr(op, tether.ErrConflict, "the tenant has a CA")
+	}
+
+	if c.CreatedAt.IsZero() {
+		c.CreatedAt = now()
+	} else {
+		c.CreatedAt = normalize(c.CreatedAt)
+	}
+
+	cp := *c
+	cp.EncryptedKey = slices.Clone(c.EncryptedKey)
+	s.cas[key] = &cp
+
+	return nil
+}
+
+// GetCA implements pki.Store.
+func (s *Store) GetCA(ctx context.Context, tenantID id.TenantID) (*pki.CA, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	c, ok := s.cas[tenantID.String()]
+	if !ok {
+		return nil, opErr("get CA", tether.ErrNotFound, tenantID.String())
+	}
+
+	cp := *c
+	cp.EncryptedKey = slices.Clone(c.EncryptedKey)
+
+	return &cp, nil
+}
+
+// CreateCertificate implements pki.Store.
+func (s *Store) CreateCertificate(ctx context.Context, c *pki.Certificate) error {
+	const op = "create certificate"
+
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+
+	if err := c.Validate(); err != nil {
+		return opErr(op, tether.ErrInvalidInput, err.Error())
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	key := certKey{c.TenantID.String(), c.Serial}
+	if _, ok := s.certs[key]; ok {
+		return opErr(op, tether.ErrConflict, "serial "+c.Serial+" exists")
+	}
+
+	if c.CreatedAt.IsZero() {
+		c.CreatedAt = now()
+	}
+
+	c.CreatedAt, c.NotBefore, c.NotAfter = normalize(c.CreatedAt), normalize(c.NotBefore), normalize(c.NotAfter)
+
+	if c.RevokedAt != nil {
+		at := normalize(*c.RevokedAt)
+		c.RevokedAt = &at
+	}
+
+	s.certs[key] = cloneCert(c)
+
+	return nil
+}
+
+// GetCertificate implements pki.Store.
+func (s *Store) GetCertificate(ctx context.Context, tenantID id.TenantID, serial string) (*pki.Certificate, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	c, ok := s.certs[certKey{tenantID.String(), serial}]
+	if !ok {
+		return nil, opErr("get certificate", tether.ErrNotFound, serial)
+	}
+
+	return cloneCert(c), nil
+}
+
+// ListCertificates implements pki.Store, ordered by CreatedAt, then serial.
+func (s *Store) ListCertificates(ctx context.Context, tenantID id.TenantID, deviceID id.DeviceID) ([]*pki.Certificate, error) {
+	return s.listCerts(ctx, func(c *pki.Certificate) bool {
+		return c.TenantID == tenantID && c.DeviceID == deviceID
+	}, func(c *pki.Certificate) time.Time { return c.CreatedAt })
+}
+
+// ListRevokedCertificates implements pki.Store, ordered by RevokedAt, then
+// serial.
+func (s *Store) ListRevokedCertificates(ctx context.Context, tenantID id.TenantID) ([]*pki.Certificate, error) {
+	return s.listCerts(ctx, func(c *pki.Certificate) bool {
+		return c.TenantID == tenantID && c.RevokedAt != nil
+	}, func(c *pki.Certificate) time.Time { return *c.RevokedAt })
+}
+
+func (s *Store) listCerts(ctx context.Context, keep func(*pki.Certificate) bool, by func(*pki.Certificate) time.Time) ([]*pki.Certificate, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
+	s.mu.RLock()
+	out := make([]*pki.Certificate, 0)
+
+	for _, c := range s.certs {
+		if keep(c) {
+			out = append(out, cloneCert(c))
+		}
+	}
+	s.mu.RUnlock()
+
+	slices.SortFunc(out, func(a, b *pki.Certificate) int {
+		if c := by(a).Compare(by(b)); c != 0 {
+			return c
+		}
+
+		return cmp.Compare(a.Serial, b.Serial)
+	})
+
+	return out, nil
+}
+
+// RevokeCertificate implements pki.Store.
+func (s *Store) RevokeCertificate(ctx context.Context, tenantID id.TenantID, serial, reason string, at time.Time) (*pki.Certificate, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	c, ok := s.certs[certKey{tenantID.String(), serial}]
+	if !ok {
+		return nil, opErr("revoke certificate", tether.ErrNotFound, serial)
+	}
+
+	if c.RevokedAt == nil {
+		t := normalize(at)
+		c.RevokedAt = &t
+		c.RevokedReason = reason
+	}
+
+	return cloneCert(c), nil
+}
+
+func cloneCert(c *pki.Certificate) *pki.Certificate {
+	cp := *c
+	if c.RevokedAt != nil {
+		at := *c.RevokedAt
+		cp.RevokedAt = &at
+	}
+
+	return &cp
 }
 
 // ── Helpers ─────────────────────────────────────────────

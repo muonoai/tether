@@ -4,10 +4,10 @@ Import: github.com/muonoai/tether/device
 
 Device model and store interface. Imports only `id`, so the root package can import it without a cycle.
 
-- `Device{ID id.DeviceID, TenantID id.TenantID, Name, KeyID, ClientID string, Roles []string, Metadata map[string]any, CreatedAt, UpdatedAt time.Time}`. `KeyID` is the keysmith key ID (the MQTT username), unique across all tenants, never empty. `ClientID` empty means any MQTT client ID. `Roles` and `Metadata` stay JSON-compatible (strings, bools, float64, nested `map[string]any` and `[]any`) because SQL stores persist them as JSON.
-- `ListFilter{TenantID id.TenantID, Limit, Offset int}`: `TenantID` is required (zero is invalid input, never "all tenants"), Limit 0 is no limit, negative values are invalid.
+- `Device{ID id.DeviceID, TenantID id.TenantID, Name, KeyID, ClientID string, Roles []string, Metadata map[string]any, CertRequired bool, CreatedAt, UpdatedAt time.Time}`. `KeyID` is the keysmith key ID (the MQTT username), unique across all tenants, never empty. `ClientID` empty means any MQTT client ID. `CertRequired` (JSON `cert_required`, always present) makes `auth.Keysmith` refuse the device's key, so it can only log in with a client certificate (`auth.Certificates`); it changes only through `Store.SetCertRequired`. `Roles` and `Metadata` stay JSON-compatible (strings, bools, float64, nested `map[string]any` and `[]any`) because SQL stores persist them as JSON.
+- `ListFilter{TenantID id.TenantID, ClientID string, Limit, Offset int}`: `TenantID` is required (zero is invalid input, never "all tenants"), `ClientID` set keeps only the devices pinned to it, Limit 0 is no limit, negative values are invalid.
 - `(*Device).Validate()` and `ListFilter.Validate()` return a plain error naming the problem (nil device, zero device ID, zero tenant ID, empty key ID, negative limit or offset). They are not tether sentinels, because this package must not import the root package: a store wraps the result once with `tether.ErrInvalidInput`.
-- `Store`: `CreateDevice`, `GetDevice(tenantID, deviceID)`, `GetDeviceByKey(keyID)`, `UpdateDevice`, `DeleteDevice(tenantID, deviceID)`, `ListDevices`, `CountDevices(tenantID)`.
+- `Store`: `CreateDevice`, `GetDevice(tenantID, deviceID)`, `GetDeviceByKey(keyID)`, `UpdateDevice`, `SetCertRequired(tenantID, deviceID, required) (*Device, error)`, `DeleteDevice(tenantID, deviceID)`, `ListDevices`, `CountDevices(tenantID)`.
 
 Contract (every backend passes `store/storetest`):
 - A device under another tenant is `tether.ErrNotFound` for Get, Update and Delete. Missing records wrap `tether.ErrNotFound` too.
@@ -15,4 +15,5 @@ Contract (every backend passes `store/storetest`):
 - Nil record, nil ID, nil TenantID or empty `KeyID` wraps `tether.ErrInvalidInput`.
 - The store does not check that the tenant exists. The service layer does.
 - Timestamps behave as in `tenant`: Create fills zero ones, Update keeps `CreatedAt` and bumps `UpdatedAt`.
+- `UpdateDevice` keeps the stored `CertRequired` whatever the record says and writes it back to it, so a read-modify-write (`SetRoles`) can't undo a `SetCertRequired` that ran in between. `SetCertRequired` writes that column and `UpdatedAt` only, and returns the stored device.
 - `ListDevices` order is `CreatedAt` ascending, then ID. `GetDeviceByKey` is global: the result's `TenantID` says who owns the key.

@@ -28,10 +28,16 @@ type Device struct {
 	// client ID is accepted.
 	ClientID string `json:"client_id,omitempty"`
 
-	Roles     []string       `json:"roles,omitempty"`
-	Metadata  map[string]any `json:"metadata,omitempty"`
-	CreatedAt time.Time      `json:"created_at"`
-	UpdatedAt time.Time      `json:"updated_at"`
+	Roles    []string       `json:"roles,omitempty"`
+	Metadata map[string]any `json:"metadata,omitempty"`
+
+	// CertRequired refuses the device's key at CONNECT and on the HTTP
+	// publish endpoint, so it can only connect with a client certificate
+	// its tenant's CA issued. It changes only through Store.SetCertRequired.
+	CertRequired bool `json:"cert_required"`
+
+	CreatedAt time.Time `json:"created_at"`
+	UpdatedAt time.Time `json:"updated_at"`
 }
 
 // Validate reports whether d can be stored: it must be non-nil and carry a
@@ -54,10 +60,12 @@ func (d *Device) Validate() error {
 }
 
 // ListFilter pages through the devices of one tenant. TenantID is required:
-// a zero TenantID is invalid input, never "all tenants". Limit zero means no
+// a zero TenantID is invalid input, never "all tenants". ClientID, when set,
+// keeps only the devices pinned to that client ID. Limit zero means no
 // limit. Negative values are invalid.
 type ListFilter struct {
 	TenantID id.TenantID
+	ClientID string
 	Limit    int
 	Offset   int
 }
@@ -103,16 +111,22 @@ type Store interface {
 	GetDeviceByKey(ctx context.Context, keyID string) (*Device, error)
 
 	// UpdateDevice replaces the stored device identified by (d.TenantID,
-	// d.ID) with d, keeps the stored CreatedAt, and sets UpdatedAt to now.
-	// Moving the device to a KeyID another device holds returns
-	// tether.ErrConflict.
+	// d.ID) with d, keeps the stored CreatedAt and CertRequired, and sets
+	// UpdatedAt to now, writing all three back to d. Moving the device to a
+	// KeyID another device holds returns tether.ErrConflict.
 	UpdateDevice(ctx context.Context, d *Device) error
+
+	// SetCertRequired sets the device's CertRequired and UpdatedAt and
+	// returns the device as stored. It touches no other field, so it cannot
+	// lose a concurrent UpdateDevice, nor be undone by one.
+	SetCertRequired(ctx context.Context, tenantID id.TenantID, deviceID id.DeviceID, required bool) (*Device, error)
 
 	// DeleteDevice removes the device and frees its KeyID.
 	DeleteDevice(ctx context.Context, tenantID id.TenantID, deviceID id.DeviceID) error
 
 	// ListDevices returns the tenant's devices ordered by CreatedAt
-	// ascending, then ID. Devices of other tenants never appear.
+	// ascending, then ID, only those pinned to f.ClientID when it is set.
+	// Devices of other tenants never appear.
 	ListDevices(ctx context.Context, f ListFilter) ([]*Device, error)
 
 	// CountDevices returns how many devices the tenant has.

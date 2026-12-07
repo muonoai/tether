@@ -51,14 +51,16 @@ func WithCacheTTL(d time.Duration) KeysmithOption {
 // Authenticate validates the key, requires the username to equal the key's ID
 // (the raw key does not carry its ID), reads the tenant from the key's
 // (AppID, TenantID) pair, and requires an enabled tenant, a Tether device for
-// the key in that tenant, and a matching client ID when the device is pinned
-// to one.
+// the key in that tenant that does not require a client certificate
+// (device.Device.CertRequired, ErrNotAuthorized), and a matching client ID
+// when the device is pinned to one.
 //
 // A successful validation is cached for the TTL, keyed by the SHA-256 of the
 // raw password. A cache hit still checks the username and the client ID pin,
 // which come from the request, and resolves the tenant again, so disabling a
-// tenant takes effect at once. It does not call keysmith again, which means a
-// revoked key keeps working until its entry expires or Evict(keyID) is called,
+// tenant takes effect at once. It does not call keysmith or read the device
+// again, which means a revoked key, or a device that now requires a client
+// certificate, keeps working until its entry expires or Evict(keyID) is called,
 // and keysmith's per-key rate limit and usage counting see one call per TTL
 // instead of one per CONNECT.
 type Keysmith struct {
@@ -88,6 +90,7 @@ type entry struct {
 	deviceID       string
 	deviceTenantID string
 	pinnedClientID string
+	certRequired   bool
 	expiresAt      time.Time // Of the credentials; zero means never.
 	cacheUntil     time.Time
 }
@@ -209,6 +212,7 @@ func (k *Keysmith) validate(ctx context.Context, c Credentials, sum [sha256.Size
 		deviceID:       dev.ID.String(),
 		deviceTenantID: dev.TenantID.String(),
 		pinnedClientID: dev.ClientID,
+		certRequired:   dev.CertRequired,
 	}
 
 	if res.Key.ExpiresAt != nil {
@@ -254,6 +258,10 @@ func (k *Keysmith) identity(ctx context.Context, e *entry, c Credentials) (*Iden
 		return nil, fmt.Errorf("%w: device belongs to another tenant", ErrNotAuthorized)
 	}
 
+	if e.certRequired {
+		return nil, fmt.Errorf("%w: device must connect with a client certificate", ErrNotAuthorized)
+	}
+
 	if !c.SkipClientIDPin && e.pinnedClientID != "" && e.pinnedClientID != c.ClientID {
 		return nil, fmt.Errorf("%w: device is pinned to another client ID", ErrNotAuthorized)
 	}
@@ -262,6 +270,7 @@ func (k *Keysmith) identity(ctx context.Context, e *entry, c Credentials) (*Iden
 		Tenant:        t,
 		PrincipalKind: PrincipalKindAPIKey,
 		PrincipalID:   e.keyID,
+		KeyID:         e.keyID,
 		Username:      c.Username,
 		DeviceID:      e.deviceID,
 		ClientID:      e.pinnedClientID,

@@ -3,6 +3,8 @@ package broker
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -218,10 +220,11 @@ func (h *hook) authorize(ctx context.Context, cl *mqtt.Client, pk packets.Packet
 	username := string(pk.Connect.Username)
 
 	ident, err := h.b.deps.Auth.Authenticate(ctx, auth.Credentials{
-		ClientID: cl.ID,
-		Username: username,
-		Password: pk.Connect.Password,
-		Remote:   cl.Net.Remote,
+		ClientID:         cl.ID,
+		Username:         username,
+		Password:         pk.Connect.Password,
+		Remote:           cl.Net.Remote,
+		PeerCertificates: peerCertificates(cl),
 	})
 	if err != nil {
 		return nil, nil, h.refuse(cl, log, connackCode(err), "authentication failed", err)
@@ -278,6 +281,18 @@ func (h *hook) authorize(ctx context.Context, cl *mqtt.Client, pk packets.Packet
 	}
 
 	return ident, g, true
+}
+
+// peerCertificates returns the client certificate chain cl's TLS handshake
+// presented, nil on any other connection. Mochi has read the CONNECT by the
+// time a hook sees it, so the handshake is done.
+func peerCertificates(cl *mqtt.Client) []*x509.Certificate {
+	tc, ok := cl.Net.Conn.(*tls.Conn)
+	if !ok {
+		return nil
+	}
+
+	return tc.ConnectionState().PeerCertificates
 }
 
 // reauthorize runs authorize again for a connection whose state is already

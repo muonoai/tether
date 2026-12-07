@@ -26,6 +26,27 @@ type TLSConfig struct {
 	// (chain) and its private key.
 	CertFile string `yaml:"cert_file" json:"cert_file"`
 	KeyFile  string `yaml:"key_file" json:"key_file"`
+
+	// ClientAuth is whether the listener asks a client for a certificate:
+	// "off" (or empty, the default) never asks, "request" asks and takes
+	// whatever the client sends, or nothing. Go does not verify it: every
+	// tenant has its own CA, so the authenticator does, and a CONNECT that
+	// came with a certificate is authenticated by it alone (auth.Credentials
+	// PeerCertificates, auth.WithClientCertificates). A client that sends
+	// none signs in with its username and password as before.
+	ClientAuth string `yaml:"client_auth" json:"client_auth"`
+}
+
+// The values TLSConfig.ClientAuth takes.
+const (
+	ClientAuthOff     = "off"
+	ClientAuthRequest = "request"
+)
+
+// ClientAuthRequested reports whether the listener asks for a client
+// certificate. A nil config is no listener, and asks for nothing.
+func (c *TLSConfig) ClientAuthRequested() bool {
+	return c != nil && c.ClientAuth == ClientAuthRequest
 }
 
 // Config configures the broker's listeners and protocol limits.
@@ -116,6 +137,8 @@ func (c Config) withDefaults() (Config, error) {
 		return c, invalid("no listener configured")
 	case c.TLS != nil && (c.TLS.Address == "" || c.TLS.CertFile == "" || c.TLS.KeyFile == ""):
 		return c, invalid("tls needs address, cert_file and key_file")
+	case c.TLS != nil && c.TLS.ClientAuth != "" && c.TLS.ClientAuth != ClientAuthOff && c.TLS.ClientAuth != ClientAuthRequest:
+		return c, invalid(fmt.Sprintf("tls.client_auth is %q, want %q or %q", c.TLS.ClientAuth, ClientAuthOff, ClientAuthRequest))
 	}
 
 	return c, nil

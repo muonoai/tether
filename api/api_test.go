@@ -30,6 +30,7 @@ import (
 	"github.com/muonoai/tether/api"
 	"github.com/muonoai/tether/auth"
 	"github.com/muonoai/tether/broker"
+	"github.com/muonoai/tether/events"
 	"github.com/muonoai/tether/id"
 	"github.com/muonoai/tether/limits"
 	"github.com/muonoai/tether/perm"
@@ -84,7 +85,6 @@ func newEnvMW(t *testing.T, adjust func(*api.Services), mw ...forge.Middleware) 
 	wd, err := warden.NewEngine(warden.WithStore(wmemory.New()))
 	require.NoError(t, err)
 
-	devices := service.NewDevices(st, tenants, km, service.NewWardenRoles(wd))
 	authn := auth.NewKeysmith(km, tenants, st)
 	loader := perm.NewLoader(wd)
 	limiter := limits.New()
@@ -94,6 +94,14 @@ func newEnvMW(t *testing.T, adjust func(*api.Services), mw ...forge.Middleware) 
 
 	b, err := broker.New(cfg, broker.Deps{Auth: authn, Perms: loader, Limits: limiter})
 	require.NoError(t, err)
+
+	// The certificate service reaches the broker and the key cache the way
+	// the extension wires it: through the event reactor.
+	certs, err := service.NewCertificates(st, tenants, testCertsConfig(t),
+		service.WithInvalidator(events.NewReactor(authn.Evict, b)))
+	require.NoError(t, err)
+
+	devices := service.NewDevices(st, tenants, km, service.NewWardenRoles(wd), service.WithCertificates(certs))
 	require.NoError(t, b.Start(t.Context()))
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), waitTimeout)
@@ -114,6 +122,8 @@ func newEnvMW(t *testing.T, adjust func(*api.Services), mw ...forge.Middleware) 
 		Auth:    authn,
 		Perms:   loader,
 		Limits:  limiter,
+
+		Certificates: certs,
 	}
 	if adjust != nil {
 		adjust(&services)

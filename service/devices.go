@@ -93,6 +93,7 @@ type Devices struct {
 	keys     KeyManager
 	roles    RoleAssigner
 	sessions SessionDeleter
+	certs    DeviceCertificates
 	log      *slog.Logger
 
 	// roleLocks serialise the role changes of one device (SetRoles and
@@ -132,6 +133,22 @@ type DevicesOption func(*Devices)
 // out.
 func WithSessions(d SessionDeleter) DevicesOption {
 	return func(s *Devices) { s.sessions = d }
+}
+
+// DeviceCertificates revokes a device's client certificates. *Certificates
+// satisfies it.
+type DeviceCertificates interface {
+	RevokeDeviceCertificates(ctx context.Context, tenantID id.TenantID, deviceID id.DeviceID, reason string) error
+}
+
+// WithCertificates makes Revoke and Delete revoke the device's client
+// certificates too, through c, so a device that is revoked or gone cannot
+// connect with a certificate either, and its connections made with one end.
+// Without it a certificate keeps working after its device is revoked, and
+// after it is deleted until the certificate authenticator's cache forgets
+// it.
+func WithCertificates(c DeviceCertificates) DevicesOption {
+	return func(s *Devices) { s.certs = c }
 }
 
 // WithLogger is where Devices logs what it cannot report as an error: a
@@ -276,8 +293,10 @@ func (s *Devices) Rotate(ctx context.Context, tenantID id.TenantID, deviceID id.
 
 // Revoke permanently disables the device's key. The record stays, so an
 // operator still sees the device, but it can no longer connect. Revoking a
-// device whose key is already revoked, or gone, succeeds. With WithSessions,
-// the session of a device pinned to a client ID is deleted too.
+// device whose key is already revoked, or gone, succeeds. With
+// WithCertificates its client certificates are revoked too. With
+// WithSessions, the session of a device pinned to a client ID is deleted
+// too.
 func (s *Devices) Revoke(ctx context.Context, tenantID id.TenantID, deviceID id.DeviceID, reason string) error {
 	d, t, err := s.load(ctx, tenantID, deviceID)
 	if err != nil {
@@ -288,7 +307,25 @@ func (s *Devices) Revoke(ctx context.Context, tenantID id.TenantID, deviceID id.
 		return err
 	}
 
+	if err := s.revokeCertificates(ctx, d, reason); err != nil {
+		return err
+	}
+
 	s.endSession(t, d)
+
+	return nil
+}
+
+// revokeCertificates revokes the device's client certificates, with
+// WithCertificates.
+func (s *Devices) revokeCertificates(ctx context.Context, d *device.Device, reason string) error {
+	if s.certs == nil {
+		return nil
+	}
+
+	if err := s.certs.RevokeDeviceCertificates(ctx, d.TenantID, d.ID, reason); err != nil {
+		return fmt.Errorf("tether: revoke device certificates: %w", err)
+	}
 
 	return nil
 }
@@ -313,8 +350,8 @@ func (s *Devices) endSession(t *tenant.Tenant, d *device.Device) {
 		slog.String("client", d.ClientID), slog.Any("error", err))
 }
 
-// Delete revokes the device's key, removes its role assignments and deletes
-// the record. A key that is already revoked or gone does not stop it. If a
+// Delete revokes the device's key, removes its role assignments, revokes its
+// client certificates (with WithCertificates) and deletes the record. A key that is already revoked or gone does not stop it. If a
 // step fails the record is kept, so calling Delete again finishes the job.
 // With WithSessions, the session of a device pinned to a client ID is
 // deleted once the record is.
@@ -334,6 +371,10 @@ func (s *Devices) Delete(ctx context.Context, tenantID id.TenantID, deviceID id.
 
 	if err := s.roles.UnassignRoleFromAPIKey(sctx, t.ExternalID, d.KeyID); err != nil {
 		return fmt.Errorf("tether: unassign device roles: %w", err)
+	}
+
+	if err := s.revokeCertificates(ctx, d, "device deleted"); err != nil {
+		return err
 	}
 
 	if err := s.store.DeleteDevice(ctx, t.ID, d.ID); err != nil {

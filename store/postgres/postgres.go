@@ -24,6 +24,7 @@ import (
 	"github.com/muonoai/tether/cell"
 	"github.com/muonoai/tether/device"
 	"github.com/muonoai/tether/id"
+	"github.com/muonoai/tether/pki"
 	"github.com/muonoai/tether/store"
 	"github.com/muonoai/tether/tenant"
 )
@@ -502,14 +503,17 @@ func (s *Store) UpdateDevice(ctx context.Context, d *device.Device) error {
 
 	// The tenant is part of the match, so a device under another tenant is
 	// not found. tenant_id and created_at are not in the column list.
-	var created time.Time
+	var (
+		created      time.Time
+		certRequired bool
+	)
 
 	err = s.pg.NewUpdate(m).
 		Column("name", "key_id", "client_id", "roles", "metadata", "updated_at").
 		Where("id = ?", m.ID).
 		Where("tenant_id = ?", m.TenantID).
-		Returning("created_at").
-		Scan(ctx, &created)
+		Returning("created_at", "cert_required").
+		Scan(ctx, &created, &certRequired)
 	if err != nil {
 		switch {
 		case isNoRows(err):
@@ -521,9 +525,30 @@ func (s *Store) UpdateDevice(ctx context.Context, d *device.Device) error {
 		}
 	}
 
-	d.CreatedAt, d.UpdatedAt = created.UTC(), updated
+	d.CreatedAt, d.UpdatedAt, d.CertRequired = created.UTC(), updated, certRequired
 
 	return nil
+}
+
+// SetCertRequired implements device.Store.
+func (s *Store) SetCertRequired(ctx context.Context, tenantID id.TenantID, deviceID id.DeviceID, required bool) (*device.Device, error) {
+	const op = "set cert required"
+
+	res, err := s.pg.NewUpdate(&deviceModel{}).
+		Set("cert_required = ?", required).
+		Set("updated_at = ?", now()).
+		Where("id = ?", deviceID.String()).
+		Where("tenant_id = ?", tenantID.String()).
+		Exec(ctx)
+	if err != nil {
+		return nil, wrapErr(op, err)
+	}
+
+	if err := requireAffected(op, res, deviceID.String()); err != nil {
+		return nil, err
+	}
+
+	return s.GetDevice(ctx, tenantID, deviceID)
 }
 
 // DeleteDevice implements device.Store.
@@ -551,8 +576,12 @@ func (s *Store) ListDevices(ctx context.Context, f device.ListFilter) ([]*device
 
 	var models []deviceModel
 
-	q := s.pg.NewSelect(&models).
-		Where("tenant_id = ?", f.TenantID.String()).
+	sel := s.pg.NewSelect(&models).Where("tenant_id = ?", f.TenantID.String())
+	if f.ClientID != "" {
+		sel = sel.Where("client_id = ?", f.ClientID)
+	}
+
+	q := sel.
 		OrderExpr(`created_at, id COLLATE "C"`)
 
 	if err := page(q, f.Limit, f.Offset).Scan(ctx); err != nil && !isNoRows(err) {
@@ -587,6 +616,162 @@ func (s *Store) CountDevices(ctx context.Context, tenantID id.TenantID) (int, er
 	}
 
 	return int(n), nil
+}
+
+// ── Certificates ────────────────────────────────────────
+
+// CreateCA implements pki.Store.
+func (s *Store) CreateCA(ctx context.Context, c *pki.CA) error {
+	const op = "create CA"
+
+	if err := c.Validate(); err != nil {
+		return invalidErr(op, err)
+	}
+
+	created := stamp(c.CreatedAt, now())
+
+	if _, err := s.pg.NewInsert(caToModel(c, created)).Exec(ctx); err != nil {
+		if isConflict(err) {
+			return opErr(op, tether.ErrConflict, "the tenant has a CA")
+		}
+
+		return wrapErr(op, err)
+	}
+
+	c.CreatedAt = created
+
+	return nil
+}
+
+// GetCA implements pki.Store.
+func (s *Store) GetCA(ctx context.Context, tenantID id.TenantID) (*pki.CA, error) {
+	const op = "get CA"
+
+	m := new(caModel)
+
+	if err := s.pg.NewSelect(m).Where("tenant_id = ?", tenantID.String()).Scan(ctx); err != nil {
+		if isNoRows(err) {
+			return nil, opErr(op, tether.ErrNotFound, tenantID.String())
+		}
+
+		return nil, wrapErr(op, err)
+	}
+
+	return decode(op, m, caFromModel)
+}
+
+// CreateCertificate implements pki.Store.
+func (s *Store) CreateCertificate(ctx context.Context, c *pki.Certificate) error {
+	const op = "create certificate"
+
+	if err := c.Validate(); err != nil {
+		return invalidErr(op, err)
+	}
+
+	c.CreatedAt = stamp(c.CreatedAt, now())
+	c.NotBefore, c.NotAfter = normalize(c.NotBefore), normalize(c.NotAfter)
+
+	if c.RevokedAt != nil {
+		at := normalize(*c.RevokedAt)
+		c.RevokedAt = &at
+	}
+
+	if _, err := s.pg.NewInsert(certificateToModel(c)).Exec(ctx); err != nil {
+		if isConflict(err) {
+			return opErr(op, tether.ErrConflict, "serial "+c.Serial+" exists")
+		}
+
+		return wrapErr(op, err)
+	}
+
+	return nil
+}
+
+// GetCertificate implements pki.Store.
+func (s *Store) GetCertificate(ctx context.Context, tenantID id.TenantID, serial string) (*pki.Certificate, error) {
+	const op = "get certificate"
+
+	m := new(certificateModel)
+
+	err := s.pg.NewSelect(m).
+		Where("tenant_id = ?", tenantID.String()).
+		Where("serial = ?", serial).
+		Scan(ctx)
+	if err != nil {
+		if isNoRows(err) {
+			return nil, opErr(op, tether.ErrNotFound, serial)
+		}
+
+		return nil, wrapErr(op, err)
+	}
+
+	return decode(op, m, certificateFromModel)
+}
+
+// ListCertificates implements pki.Store, ordered by CreatedAt, then serial.
+func (s *Store) ListCertificates(ctx context.Context, tenantID id.TenantID, deviceID id.DeviceID) ([]*pki.Certificate, error) {
+	var models []certificateModel
+
+	err := s.pg.NewSelect(&models).
+		Where("tenant_id = ?", tenantID.String()).
+		Where("device_id = ?", deviceID.String()).
+		OrderExpr("created_at, serial").
+		Scan(ctx)
+
+	return certificates("list certificates", models, err)
+}
+
+// ListRevokedCertificates implements pki.Store, ordered by RevokedAt, then
+// serial.
+func (s *Store) ListRevokedCertificates(ctx context.Context, tenantID id.TenantID) ([]*pki.Certificate, error) {
+	var models []certificateModel
+
+	err := s.pg.NewSelect(&models).
+		Where("tenant_id = ?", tenantID.String()).
+		Where("revoked_at IS NOT NULL").
+		OrderExpr("revoked_at, serial").
+		Scan(ctx)
+
+	return certificates("list revoked certificates", models, err)
+}
+
+// certificates decodes the rows of a certificate list.
+func certificates(op string, models []certificateModel, err error) ([]*pki.Certificate, error) {
+	if err != nil && !isNoRows(err) {
+		return nil, wrapErr(op, err)
+	}
+
+	out := make([]*pki.Certificate, 0, len(models))
+
+	for i := range models {
+		c, err := decode(op, &models[i], certificateFromModel)
+		if err != nil {
+			return nil, err
+		}
+
+		out = append(out, c)
+	}
+
+	return out, nil
+}
+
+// RevokeCertificate implements pki.Store. Only a row that is not revoked
+// yet changes, so a second revoke keeps the first one's time and reason.
+func (s *Store) RevokeCertificate(ctx context.Context, tenantID id.TenantID, serial, reason string, at time.Time) (*pki.Certificate, error) {
+	const op = "revoke certificate"
+
+	_, err := s.pg.NewUpdate(&certificateModel{}).
+		Set("revoked_at = ?", normalize(at)).
+		Set("revoked_reason = ?", reason).
+		Where("tenant_id = ?", tenantID.String()).
+		Where("serial = ?", serial).
+		Where("revoked_at IS NULL").
+		Exec(ctx)
+	if err != nil {
+		return nil, wrapErr(op, err)
+	}
+
+	return s.GetCertificate(ctx, tenantID, serial)
 }
 
 // ── Helpers ─────────────────────────────────────────────

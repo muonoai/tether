@@ -107,6 +107,10 @@ func (e *Extension) validateProduct() error {
 		return fmt.Errorf("tether: placement config: %w", err)
 	}
 
+	if err := e.config.Certs.Validate(); err != nil {
+		return fmt.Errorf("tether: certs config: %w", err)
+	}
+
 	return nil
 }
 

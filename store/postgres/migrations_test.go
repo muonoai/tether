@@ -29,6 +29,7 @@ var legacyShipped = []string{
 // version, so these must never change.
 var shippedMigrations = append(slices.Clone(legacyShipped),
 	"tether/20261207000001/place_tenants_in_cells",
+	"tether/20261207000002/client_certificates",
 )
 
 func migrationIDs(g *migrate.Group) []string {

@@ -162,8 +162,11 @@ func (b *Broker) ReloadRole(ctx context.Context, roleID string) {
 }
 
 // ReloadPrincipal reloads the grants of every live connection authenticated
-// as principalID (matched exactly, like DisconnectPrincipal). A PermLoader
-// that is a PermCache is told to ForgetPrincipal first.
+// as principalID (matched exactly, like DisconnectPrincipal), and of every
+// connection whose identity's KeyID is principalID: a device's client
+// certificate takes its grants from the device's key, so a role change on
+// the key reaches it too. A PermLoader that is a PermCache is told to
+// ForgetPrincipal first.
 //
 // A reload calls PermLoader.Load again with the connection's identity and
 // current tenant snapshot, compiles the rules with the connection's client
@@ -189,7 +192,11 @@ func (b *Broker) ReloadPrincipal(ctx context.Context, principalID string) {
 		c.ForgetPrincipal(principalID)
 	}
 
-	b.reloadMatching(ctx, func(st *clientState) bool { return st.ident.Load().PrincipalID == principalID })
+	b.reloadMatching(ctx, func(st *clientState) bool {
+		ident := st.ident.Load()
+
+		return ident.PrincipalID == principalID || ident.KeyID == principalID
+	})
 }
 
 // UpdateTenant replaces the tenant snapshot of every live connection of

@@ -1,0 +1,29 @@
+# tether/pki
+
+Import: github.com/muonoai/tether/pki
+
+A CA for each tenant that issues device client certificates, and the records that go with them. The design's non-goals said Tether would not issue device certificates; it does now, from a CA per tenant, because Muono's hub onboarding needs a certificate a hub gets without anyone copying files around. Login with those certificates is in `auth` (`Certificates`), the admin routes in `api` (certificates.go) and the service in `service` (`Certificates`).
+
+## Records and store
+
+- `CA{TenantID id.TenantID; CertificatePEM string; EncryptedKey []byte; CreatedAt time.Time}`. One per tenant. `EncryptedKey` is the PKCS #8 private key sealed by `Sealer` and is `json:"-"`. `Validate()` needs a tenant, a certificate and a key.
+- `Certificate{Serial string; TenantID id.TenantID; DeviceID id.DeviceID; FingerprintSHA256 string; NotBefore, NotAfter, CreatedAt time.Time; RevokedAt *time.Time; RevokedReason string}`, JSON `serial`, `tenant_id`, `device_id`, `fingerprint_sha256`, `not_before`, `not_after`, `created_at`, `revoked_at` and `revoked_reason` (both omitted while not revoked). The certificate itself is not kept. `Serial` is lowercase hex, unique within the tenant. `Revoked()` is `RevokedAt != nil`. `Validate()` checks the IDs, the serial (`CheckSerial`), the fingerprint and the window.
+- `Store` (part of `store.Store`, every backend passes `storetest`): `CreateCA` (a second for the tenant is `tether.ErrConflict`), `GetCA`, `CreateCertificate` (a serial the tenant has is `ErrConflict`; the same serial under another tenant is fine), `GetCertificate(tenant, serial)` (another tenant's serial is `ErrNotFound`), `ListCertificates(tenant, device)` (CreatedAt then serial), `ListRevokedCertificates(tenant)` (RevokedAt then serial), `RevokeCertificate(tenant, serial, reason, at)` (returns the record; a revoked one keeps its first time and reason). Times are UTC at microsecond precision. No store checks that the tenant or device exists.
+
+## Config
+
+`Config{Enabled bool; EncryptionKey string; CAValidity, DefaultValidity, MaxValidity time.Duration}`, yaml/json `enabled`, `encryption_key`, `ca_validity`, `default_validity`, `max_validity`. It is the `certs` block of the extension's config. `DefaultConfig()` is off with `DefaultCAValidity` (87600h, ten years), `DefaultValidity` (720h) and `DefaultMaxValidity` (8760h). `WithDefaults()` fills zero durations. `Validate()` checks nothing while off; on, it needs a key that is 32 bytes of standard base64 (whitespace around it is ignored), no negative duration, and a default no longer than the max. `Key()` decodes the key. The binary's `TETHER_CA_KEY` overrides `encryption_key`.
+
+## Sealing
+
+`NewSealer(key []byte) (*Sealer, error)` takes the 32 byte key (`KeySize`). `Seal(tenantID, plain)` is AES-256-GCM with a random nonce: a version byte (1), the nonce, then ciphertext and tag. The tenant ID is the additional data, so a blob copied onto another tenant's row does not open. `Open(tenantID, sealed)` fails with `ErrUnseal` for a wrong key, a wrong tenant, a changed blob or a malformed one.
+
+## Crypto
+
+- `GenerateCA(tenantID, commonName, validity, now) (*Authority, certPEM string, keyDER []byte, error)`: ECDSA P-256, self-signed, CN `commonName` or "Tether device CA <tenant ID>", O "Tether", key usage cert sign, CRL sign and digital signature, CA with MaxPathLenZero, valid from `now - Backdate` (5 min) to `now + validity`. A validity of zero or less is `tether.ErrInvalidInput`.
+- `LoadAuthority(certPEM, keyDER) (*Authority, error)` and refuses a key that is not the certificate's. `Authority.Cert` is the parsed CA.
+- `(*Authority).Issue(Leaf{TenantID, DeviceID, CommonName, PublicKey, NotBefore, NotAfter}) (*Issued, error)`: serial from `NewSerial` (128 random bits with the top bit set, so the hex is always 32 characters), subject CN only, one URI SAN `urn:tether:tenant:<tenant ID>:device:<device ID>` (`DeviceURI`), key usage digital signature, extended key usage client auth, not a CA. NotAfter is cut to the CA's. A leaf that would end before it starts (an expired CA) is `ErrInvalidInput`. `Issued{Cert, DER, Serial}`.
+- `(*Authority).CRL(revoked []*Certificate, now) ([]byte, error)`: a PEM "X509 CRL" listing every record with a `RevokedAt`, number `now` in nanoseconds, ThisUpdate now, NextUpdate now + `CRLValidity` (24h).
+- `ParseCSR(pem)`: one "CERTIFICATE REQUEST" (or "NEW CERTIFICATE REQUEST") block whose signature verifies, with an ECDSA P-256 or P-384, Ed25519 or RSA (at least `MinRSABits`, 2048) key. Its subject and SANs are never used. Every failure wraps `tether.ErrInvalidInput`.
+- `ParseCertificatePEM`, `EncodeCertificate(der)`, `Fingerprint(der)` (lowercase hex SHA-256), `SerialHex(*big.Int)` (lowercase, at least 32 characters, the stored form), `NormalizeSerial` (trim, lowercase), `CheckSerial` (1 to 40 lowercase hex characters).
+- `DeviceURI(tenantID, deviceID) *url.URL`, `ParseDeviceURI(u)` and `DeviceOf(cert)`: the tenant and device a certificate names. `DeviceOf` wants exactly one tether URN among the URI SANs (other URIs are ignored); none, two or a bad one wrap `ErrNoDevice`.
