@@ -25,6 +25,10 @@ jobs:
     with:
       go-versions: '["1.26"]'
       os: '["ubuntu-latest"]'
+      # The shared workflow's default (v2.12.2) disagrees with current
+      # releases on which nolint directives are needed, so lint with what
+      # we run locally.
+      golangci-lint-version: 'v2.15.0'
     secrets:
       CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN }}
 
