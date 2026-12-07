@@ -1,8 +1,8 @@
 # First cell numbers
 
-This is [`tether-bench`](README.md) against a Tether cell on one Mac, at reduced scale. The short version: latency passes its targets with room to spare, a node costs about 107 KiB per connection, and a reconnect storm at the spec's rate fails the 2x rule. At 1,667 reconnects a second the p99 of clients that stayed connected went up 4.9 times for QoS 1 and 4.3 times for QoS 0. The million connection target wasn't tested, because it needs several machines.
+This is [`tether-bench`](README.md) against a Tether cell on one Mac, at reduced scale. The short version: latency passes its targets with room to spare, a node costs about 107 KiB per connection, and a reconnect storm at the spec's rate now passes the 2x rule for QoS 0 and misses it by a hair for QoS 1. In October, at 1,667 reconnects a second, the p99 of clients that stayed connected went up 4.9 times for QoS 1 and 4.3 times for QoS 0. With the December fixes it goes up 2.25 times for QoS 1 and 1.07 times for QoS 0 (see [The storm in December](#the-storm-in-december)). The million connection target wasn't tested, because it needs several machines.
 
-Every number below is the median of three runs, each on a fresh cell, and the three raw values sit beside it where they differ enough to matter. The JSON for every run is in [`results/2026-10-27-634de53/`](results/2026-10-27-634de53/).
+Every number below is the median of three runs, each on a fresh cell, and the three raw values sit beside it where they differ enough to matter. The JSON for every run is in [`results/2026-10-27-634de53/`](results/2026-10-27-634de53/). Everything here is from those October runs except the December storm section, whose runs are in [`results/2026-12-06-c5ab8ae/`](results/2026-12-06-c5ab8ae/).
 
 ## Where these came from
 
@@ -71,6 +71,8 @@ The p99 also depends on how many connections the cell holds. The same QoS 1 run 
 
 ## Reconnect storm
 
+These are the October runs, before the fixes. The December runs are in [The storm in December](#the-storm-in-december).
+
 The spec wants a storm of 100,000 clients in 60 seconds to leave already-connected clients' p99 at no more than twice its baseline. That's 1,667 reconnects a second, and this machine can't hold 100,000 clients. The storm here is 10,000 clients, dropped all at once with a TCP reset (no DISCONNECT, like a node crash), each coming back at a random moment inside a window. Three window lengths give three rates. The fastest, 6 seconds, is the spec's rate exactly, on a tenth of the clients for a tenth of the time.
 
 The cell held 13,000 connections: 2,800 idle, the 10,000 in the storm, and 200 measured clients at 2,000 messages a second (cross). The storm ran in its own process, so its cost stays out of the process that times the messages. A phase's p99 is of the messages sent in it. Baseline is the 15 seconds before the drop, storm runs from the drop to two seconds after the last reconnect, and after is the rest.
@@ -93,6 +95,33 @@ Is the miss the cell or the load generator sharing the machine? Part of each, go
 
 One run on its own isn't safe to quote. An earlier full pass on the commit before the heartbeat fix (`f25e789`, kept in [`results/2026-10-27-f25e789/`](results/2026-10-27-f25e789/)) gave the same picture at 1,667 a second, 5.9x and 6.5x for QoS 1 in two series, and 3.0x for QoS 0. Its 833 a second series had one run at 15x (a 48 ms storm p99, at a load average of 10.9) and two near 1.7x. Storm numbers move a lot between runs.
 
+## The storm in December
+
+Profiling the October storm at 1,667 a second showed that most of the miss wasn't the reconnects. It was the instant of the drop. Every clean session deleted its key the moment its connection ended, so each node sent thousands of R3 deletes into the cell at once, on the same NATS connection its QoS 1 appends use, and the clients that stayed connected stalled for 70 to 100 ms. Behind that came two smaller costs: mochi writes a Warn line, synchronously, for every connection that resets, and every CONNECT queried warden's store for its roles with no cache.
+
+Three commits deal with them. `24d0513` sends the deletes of clean keys that hold no will through a queue on each node, 50 back to back and then 200 a second, and a client that reconnects to the same node first takes its key back out of the queue. `2cb1fa4` logs mochi's warning for an ordinary connection end at Debug. `fe58131` caches roles loads per principal for 60 seconds and drops them on every warden role or assignment event. The runs below are on `c5ab8ae`, which has all three.
+
+| | Reconnects/s | Baseline p99 | Storm p99 | After p99 | Storm over baseline | In the runs | Reconnect p99 | Verdict |
+|---|---|---|---|---|---|---|---|---|
+| QoS 1, 6 s window | 1,667 | 2.67 ms | 4.87 ms | 2.59 ms | 2.25 | 1.39, 2.25, 2.34 | 4.0 ms | not met, just |
+| QoS 0, 6 s window | 1,667 | 3.25 ms | 3.48 ms | 3.42 ms | 1.07 | 1.17, 0.93, 1.07 | 3.7 ms | met |
+| QoS 1, 12 s window | 833 | 2.95 ms | 3.44 ms | 3.05 ms | 1.19 | 1.05, 1.33 | 3.3 ms | met |
+
+The 833 a second row has two runs, not three, so its figures are the mean of the two.
+
+QoS 0 hardly notices the storm any more. QoS 1 at the spec's rate is close: its storm p99 fell from 15.4 ms to 4.9 ms and its reconnect p99 from 19.1 ms to 4.0 ms, but two of the three runs still sat just over twice a baseline that was itself low this time (2.2 to 2.9 ms, against 3.2 ms in October). Read it as a pass on the absolute numbers and a near miss on the ratio.
+
+The runs also record the p99 in 250 ms buckets by send time, which shows where what's left of the cost sits. In every run the worst bucket is the one that holds the drop, at 21 to 44 ms, and the bucket after it is around 20 ms. The reconnect window after that runs close to baseline. So the remaining cost is 3,333 connections per node resetting in the same instant, mochi tearing them down and Tether ending their sessions, not the reconnects themselves. The CPU profiles taken during these runs started a few seconds after the drop and miss it, so a profile timed to that instant is the next thing to look at.
+
+These runs differ from October's in a few ways you should know before comparing them:
+
+- The machine is an Apple M5 Max, 18 cores, 128 GiB, with Go 1.27.4 for the load generator. The cell, the commands and the scale are the same: 10,000 storm clients, 200 measured clients at 2,000 messages a second (cross), 2,800 idle.
+- They ran from a script that calls the same `cell`, `storm` and `pubsub` commands, not from `series.sh`, so there was no `MAX_LOAD` guard. The load average was 3.1 to 6.7 at the start of each run, and an unrelated Tether instance ran on the machine the whole time.
+- The brokers had pprof on, with mutex and block sampling, and CPU, mutex and block profiles were taken during every run. That costs the brokers a little, so if anything these numbers are on the pessimistic side.
+- The bench was a local build that also writes the 250 ms `timeline` into its JSON. `tether-bench` in the repo doesn't write it yet.
+
+No node fenced itself, no message was lost or duplicated, and all 10,000 clients came back in every run.
+
 ## Against the spec's success criteria
 
 | Criterion | Result here |
@@ -100,7 +129,7 @@ One run on its own isn't safe to quote. An earlier full pass on the commit befor
 | 1M concurrent connections on at most 10 nodes, external 3 or 5 server NATS | Not tested, it needs several machines. This run held 15,000 on three nodes (and on one), at about 107 KiB per connection |
 | QoS 0 p99 under 10 ms, same cell | Met: 2.7 ms at 2,000 msg/s with 12,200 connections, 2.5 ms at 10,000 msg/s |
 | QoS 1 p99 under 25 ms, same cell | Met: 3.0 ms at 2,000 msg/s, 8.7 ms at 10,000 msg/s |
-| Reconnect storm of 100k in 60 s keeps connected clients under 2x baseline p99 | Not met at the spec's rate of 1,667 reconnects a second: 4.85x for QoS 1 and 4.25x for QoS 0 (10,000 clients over 6 s, a tenth of the spec's storm). Met at 400 a second (1.42x), not met at 833 (2.66x) |
+| Reconnect storm of 100k in 60 s keeps connected clients under 2x baseline p99 | At the spec's rate of 1,667 reconnects a second (10,000 clients over 6 s, a tenth of the spec's storm): met for QoS 0 at 1.07x, just missed for QoS 1 at 2.25x, on the December runs. At 833 a second QoS 1 is met at 1.19x. In October, before the fixes, it was 4.85x for QoS 1 and 4.25x for QoS 0 at 1,667 a second, and 2.66x at 833 |
 | `kill -9` of a node or a NATS server, partitions | Not part of this harness. The [chaos suite](../../chaos/README.md) covers them |
 | Paho interoperability suite | Not run |
 

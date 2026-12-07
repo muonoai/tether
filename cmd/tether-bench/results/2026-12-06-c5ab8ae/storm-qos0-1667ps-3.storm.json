@@ -1,0 +1,64 @@
+{
+  "machine": {
+    "cpu": "Apple M5 Max",
+    "cores": 18,
+    "load_average": "3.99 4.47 5.35",
+    "goos": "darwin",
+    "goarch": "arm64",
+    "go": "go1.27.4",
+    "taken_at": "2026-12-06T17:54:29-06:00",
+    "ram_bytes": 137438953472
+  },
+  "targets": [
+    "127.0.0.1:52993",
+    "127.0.0.1:52994",
+    "127.0.0.1:52995"
+  ],
+  "setup": {
+    "ok": 10000,
+    "failed": 0,
+    "connect_latency": {
+      "count": 10000,
+      "p50_ms": 0.473875,
+      "p90_ms": 0.632584,
+      "p99_ms": 2.330334,
+      "p999_ms": 4.55225,
+      "max_ms": 9.407,
+      "mean_ms": 0.5191
+    },
+    "elapsed_s": 9.999553209,
+    "achieved_per_s": 1000.0446810963111,
+    "ok_per_node": [
+      3334,
+      3333,
+      3333
+    ]
+  },
+  "storm": {
+    "clients": 10000,
+    "window_s": 6,
+    "reconnects_per_s": 1666.6666666666667,
+    "reconnect": {
+      "ok": 10000,
+      "failed": 0,
+      "connect_latency": {
+        "count": 10000,
+        "p50_ms": 0.488667,
+        "p90_ms": 1.000792,
+        "p99_ms": 4.111417,
+        "p999_ms": 16.130125,
+        "max_ms": 19.9505,
+        "mean_ms": 0.693871
+      },
+      "elapsed_s": 6.000078167,
+      "achieved_per_s": 1666.6449538939814,
+      "ok_per_node": [
+        3334,
+        3333,
+        3333
+      ]
+    }
+  },
+  "dropped_at": "2026-12-06T17:55:29.000395-06:00",
+  "storm_process_cpu_cores": 1.1361144041688305
+}
