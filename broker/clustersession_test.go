@@ -158,7 +158,11 @@ func TestReplayHandsOverToLiveInOrder(t *testing.T) {
 				}
 			}
 
-			for range published { //nolint:revive // drain
+			// Drain what the publisher sent until it closes the channel.
+			for {
+				if _, ok := <-published; !ok {
+					break
+				}
 			}
 
 			require.NotZero(t, c.nodes[node].cluster.replayed.Load(), "nothing was replayed")
