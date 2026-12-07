@@ -242,6 +242,14 @@ func (b *Broker) Start(ctx context.Context) error {
 	caps.MaximumPacketSize = b.cfg.MaxPacketSize
 	caps.MaximumInflight = b.cfg.MaxInflight
 
+	// Mochi builds every PUBACK, PUBREC, PUBREL and PUBCOMP from the
+	// properties of the packet it answers, so a publisher's user properties
+	// came back on its ack, and a QoS 1 PUBACK carried reason 0x01 (granted
+	// QoS 1), which is no PUBACK reason. With this an ack carries no
+	// properties but a refusal's reason string, and a success is the plain
+	// four bytes the cell's pipe writes.
+	caps.Compatibilities.NoInheritedPropertiesOnAck = true
+
 	if b.receiveMaximum > 0 {
 		caps.ReceiveMaximum = b.receiveMaximum
 	}
