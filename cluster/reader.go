@@ -104,7 +104,15 @@ func (l *Log) Reader(tenant string, fromSeq uint64, fn func(LogMessage) error) (
 			return nil, err
 		}
 
-		info, err := st.Info(ctx)
+		var info *jetstream.StreamInfo
+
+		err = retryUnanswered(ctx, func(actx context.Context) error {
+			var ierr error
+
+			info, ierr = st.Info(actx)
+
+			return ierr
+		})
 		if err != nil {
 			return nil, l.wrapErr("reader: log stream info", err)
 		}
@@ -283,12 +291,22 @@ func (l *Log) consumer(ctx context.Context, tenant string, start uint64, inactiv
 		return nil, err
 	}
 
-	cons, err := st.OrderedConsumer(ctx, jetstream.OrderedConsumerConfig{
-		FilterSubjects:    []string{subject.LogTenantAll(tenant)},
-		DeliverPolicy:     jetstream.DeliverByStartSequencePolicy,
-		OptStartSeq:       start,
-		InactiveThreshold: inactive,
-		MaxResetAttempts:  l.maxResets(),
+	// A create nobody answered may still have made its consumer; the server
+	// removes that one once it has been inactive for inactive.
+	var cons jetstream.Consumer
+
+	err = retryUnanswered(ctx, func(actx context.Context) error {
+		var cerr error
+
+		cons, cerr = st.OrderedConsumer(actx, jetstream.OrderedConsumerConfig{
+			FilterSubjects:    []string{subject.LogTenantAll(tenant)},
+			DeliverPolicy:     jetstream.DeliverByStartSequencePolicy,
+			OptStartSeq:       start,
+			InactiveThreshold: inactive,
+			MaxResetAttempts:  l.maxResets(),
+		})
+
+		return cerr
 	})
 	if err != nil {
 		return nil, l.wrapErr("create log consumer", err)

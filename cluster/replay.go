@@ -103,7 +103,15 @@ func (l *Log) lastTenantSeq(ctx context.Context, tenant string) (uint64, error) 
 		return 0, err
 	}
 
-	m, err := st.GetLastMsgForSubject(ctx, subject.LogTenantAll(tenant))
+	var m *jetstream.RawStreamMsg
+
+	err = retryUnanswered(ctx, func(actx context.Context) error {
+		var gerr error
+
+		m, gerr = st.GetLastMsgForSubject(actx, subject.LogTenantAll(tenant))
+
+		return gerr
+	})
 	if err != nil {
 		if errors.Is(err, jetstream.ErrMsgNotFound) {
 			return 0, nil

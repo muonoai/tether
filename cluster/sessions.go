@@ -218,7 +218,17 @@ func (s *Sessions) handles(ctx context.Context) (*sessionHandles, error) {
 		return h, nil
 	}
 
-	kv, err := s.c.js.KeyValue(ctx, s.bucket)
+	// Opening the bucket reads its stream's info, which goes unanswered
+	// while the stream elects a leader: sent again (retryUnanswered).
+	var kv jetstream.KeyValue
+
+	err := retryUnanswered(ctx, func(actx context.Context) error {
+		var oerr error
+
+		kv, oerr = s.c.js.KeyValue(actx, s.bucket)
+
+		return oerr
+	})
 	if err != nil {
 		return nil, s.wrapErr("open sessions bucket", err)
 	}

@@ -70,7 +70,17 @@ func (r *Retained) handles(ctx context.Context) (*retainedHandles, error) {
 		return h, nil
 	}
 
-	kv, err := r.c.js.KeyValue(ctx, r.bucket)
+	// Opening the bucket reads its stream's info, which goes unanswered
+	// while the stream elects a leader: sent again (retryUnanswered).
+	var kv jetstream.KeyValue
+
+	err := retryUnanswered(ctx, func(actx context.Context) error {
+		var oerr error
+
+		kv, oerr = r.c.js.KeyValue(actx, r.bucket)
+
+		return oerr
+	})
 	if err != nil {
 		return nil, r.wrapErr("open retained bucket", err)
 	}

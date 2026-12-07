@@ -152,7 +152,15 @@ func (l *Log) stream(ctx context.Context) (jetstream.Stream, error) {
 		return b.s, nil
 	}
 
-	s, err := l.c.js.Stream(ctx, l.name)
+	var s jetstream.Stream
+
+	err := retryUnanswered(ctx, func(actx context.Context) error {
+		var serr error
+
+		s, serr = l.c.js.Stream(actx, l.name)
+
+		return serr
+	})
 	if err != nil {
 		return nil, l.wrapErr("open log stream", err)
 	}
