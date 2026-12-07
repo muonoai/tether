@@ -48,7 +48,7 @@ type retainedFile struct {
 	Tenant   string                   `json:"tenant"`
 	FromCell string                   `json:"from_cell"`
 	ToCell   string                   `json:"to_cell"`
-	Messages []broker.RetainedMessage `json:"messages"`
+	Messages []broker.ReleasedRetained `json:"messages"`
 }
 
 // moveArgs is a parsed move-tenant command line.

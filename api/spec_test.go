@@ -73,6 +73,8 @@ func TestRegisterMountsExactlyTheBriefsRoutes(t *testing.T) {
 		"/tether/v1/tenants/:tenantId/sessions/:clientId":       {"DELETE"},
 		"/tether/v1/tenants/:tenantId/retained":                 {"GET", "DELETE"},
 		"/tether/v1/tenants/:tenantId/stats":                    {"GET"},
+		"/tether/v1/tenants/:tenantId/limits":                   {"GET"},
+		"/tether/v1/tenants/:tenantId/limits/override":          {"PUT", "DELETE"},
 		"/tether/v1/publish":                                    {"POST"},
 	}
 

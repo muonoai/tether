@@ -12,6 +12,16 @@ Tenant and device management.
 - `Delete(ctx, id.TenantID)`: wraps `tether.ErrConflict` while the tenant has devices (the store does not cascade); evicts the resolve cache.
 - `ResolveTenant(ctx, appID, externalID)`: cached 30 s per process, copy returned, misses not cached, disabled tenants returned as is (the caller checks `Enabled`). With several broker nodes on one store, a change made through one node reaches the others within 30 s, or at once when every node calls `Evict(id.TenantID)` for it (a cell wires `events.EvictTenantsOnUpdate` to the control bus). Satisfies `auth.TenantResolver`.
 
+## Per-tenant config (tenantconfig.go)
+
+`WithTenantConfig(cache *tenantcfg.Cache, cfgStore tenantcfg.Store) TenantsOption` (nil cache: off). With it:
+- `ResolveTenant` returns the effective limits: stored limits with the tenant's `tenantcfg.LimitsOverride` on top, from the cache (memory once warm). That is what the broker gets at CONNECT and `POST /v1/publish` per request. A config that cannot be read and was never read leaves the stored limits (the cache logs it): a vault outage never refuses a CONNECT.
+- Every eviction (Update, Delete, Evict) also calls `cache.Evict`, before the evict hook.
+- `Get`, `List`, `Update` and `Create` return the record as stored. Never write an effective tenant back.
+- `Effective(ctx, *tenant.Tenant) *tenant.Tenant`: a copy with the overrides read now (`FreshLimits`, past the cache); on a failed read the cached ones, else the stored limits. Off: an unchanged copy. Every snapshot for `Broker.UpdateTenant` goes through it (the REST PATCH and DELETE of an override, the dashboard's `tenants.update`, the extension's refresh), so a tenant change never undoes the overrides on live connections. `TestEffectivePicksUpChangesMadeInTheStore`.
+- `Limits(ctx, id) (*TenantLimits, error)`: `TenantLimits{Override tenantcfg.LimitsOverride; Stored, Effective tenant.Limits}` (json `override`, `stored`, `effective`), the override read now. Off: empty override, effective = stored. A failed read is an error; an invalid value someone wrote straight into vault is a plain error (not `ErrInvalidInput`: it was not the caller's input).
+- `SetLimitsOverride(ctx, id, o)` and `DeleteLimitsOverride(ctx, id)` return the record as stored. Set validates (`tether.ErrInvalidInput`) and writes `o` as the tenant's own `tether.limits`; Delete removes it (none is fine), so the tenant reads the app-wide value, if any. Both then write the record unchanged, which moves `UpdatedAt` on so the cell orders the snapshot, evicting on both sides. Pass `Effective(ctx, returned)` to `Broker.UpdateTenant`. No config store: `tether.ErrNotConfigured`. If the record write fails after the config write, the error is returned and the extension's refresh still delivers the change. `TestSetLimitsOverride`, `TestTenantConfigOff`, `TestResolveKeepsStoredLimitsWhenConfigIsDown`, `TestUpdateEvictsTenantConfig`.
+
 ## Devices
 
 `NewDevices(s device.Store, t *Tenants, k KeyManager, r RoleAssigner, opts ...DevicesOption) *Devices`. Options: `WithSessions(SessionDeleter)` (`DeleteSession(tenantID, clientID string) error`, satisfied by `*broker.Broker`) and `WithLogger(*slog.Logger)`.

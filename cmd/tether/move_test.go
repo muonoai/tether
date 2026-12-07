@@ -170,7 +170,7 @@ func TestMoveTenantImportOnly(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "left.json")
 	require.NoError(t, writeRetainedFile(file, retainedFile{
 		Tenant: tid, FromCell: "east", ToCell: "west",
-		Messages: []broker.RetainedMessage{{Topic: "a/b", Payload: []byte("x"), QoS: 1}},
+		Messages: []broker.ReleasedRetained{{Topic: "a/b", Payload: []byte("x"), QoS: 1}},
 	}))
 
 	var out, errOut bytes.Buffer

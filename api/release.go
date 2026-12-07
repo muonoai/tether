@@ -21,8 +21,8 @@ type releaseBody struct {
 // importRetainedRequest is POST /v1/tenants/:tenantId/retained/import: the
 // retained messages a release handed back (payloads in base64).
 type importRetainedRequest struct {
-	TenantID string                   `path:"tenantId"`
-	Messages []broker.RetainedMessage `json:"messages"`
+	TenantID string                    `path:"tenantId"`
+	Messages []broker.ReleasedRetained `json:"messages"`
 }
 
 // placementBody is the answer of GET /v1/placement: the cell of the node

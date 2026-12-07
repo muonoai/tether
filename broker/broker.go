@@ -332,6 +332,7 @@ func (b *Broker) Start(ctx context.Context) error {
 
 	if b.cluster != nil {
 		b.startReaderSweep()
+		b.cluster.startClaimSweep()
 
 		if b.cluster.Members != nil {
 			// Keys this node owns from before a restart under the same ID:
@@ -339,6 +340,10 @@ func (b *Broker) Start(ctx context.Context) error {
 			// the sweep of dead peers' keys (sweepDead).
 			b.cluster.goLive(func() { b.reclaim(b.cluster.Config.NodeID) })
 			b.cluster.goLive(b.sweepLoop)
+
+			// Clients that belong on other nodes of the cell move there
+			// (clusterpin.go).
+			b.cluster.goLive(b.pinLoop)
 		}
 	}
 
@@ -389,7 +394,7 @@ func (b *Broker) setup(ctx context.Context, srv *mqtt.Server) error {
 			return fmt.Errorf("tether/broker: listen tcp: %w", err)
 		}
 
-		if err := b.addListener(srv, listeners.NewNet("tcp", ln), ln); err != nil {
+		if err := b.addListener(srv, listeners.NewNet("tcp", lingerListener{ln}), ln); err != nil {
 			return err
 		}
 
@@ -407,7 +412,7 @@ func (b *Broker) setup(ctx context.Context, srv *mqtt.Server) error {
 			return fmt.Errorf("tether/broker: listen tls: %w", err)
 		}
 
-		ln := tls.NewListener(raw, &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS12})
+		ln := tls.NewListener(lingerListener{raw}, &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS12})
 		if err := b.addListener(srv, listeners.NewNet("tls", ln), ln); err != nil {
 			return err
 		}
@@ -483,6 +488,7 @@ func (b *Broker) Stop(ctx context.Context) error {
 			b.cluster.detach()
 			b.closeReaders()
 			b.cluster.closeRetainedCaches()
+			b.cluster.stopClaimSweep()
 		}
 
 		err := shutdown(srv, ids)

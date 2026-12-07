@@ -7,6 +7,7 @@ import (
 	"github.com/muonoai/tether/cluster"
 	"github.com/muonoai/tether/metering"
 	"github.com/muonoai/tether/placement"
+	"github.com/muonoai/tether/tenantcfg"
 )
 
 // DefaultBasePath is where the REST API mounts when the config names no
@@ -80,6 +81,24 @@ type Config struct {
 	// the same thing.
 	Audit audit.Config `json:"audit" yaml:"audit"`
 
+	// TenantConfig keeps per-tenant limit overrides and secrets in vault:
+	// the broker enforces a tenant's stored limits with its overrides on
+	// top, read at CONNECT from a cache and refreshed every 30 s, never per
+	// message. Off while tenant_config.enabled is false, the default, and
+	// then the stored limits are all there is. On, Start needs vault's
+	// extension in the app (ErrVaultRequired), or a store passed with
+	// WithTenantConfigStore. See tenantcfg.Config for the keys.
+	// WithTenantConfig sets the same thing.
+	TenantConfig tenantcfg.Config `json:"tenant_config" yaml:"tenant_config"`
+
+	// ClaimCheck keeps large payloads out of the cell: a QoS 1 or 2 payload
+	// or a retained one over the tenant's threshold (512 KiB by default)
+	// goes to trove, compressed and encrypted, and the log and the retained
+	// bucket carry a reference. Off while claim_check.enabled is false, the
+	// default. On, it needs the cluster and a trove (ErrTroveRequired). See
+	// ClaimCheckConfig for the keys. WithClaimCheck sets the same thing.
+	ClaimCheck ClaimCheckConfig `json:"claim_check" yaml:"claim_check"`
+
 	// Placement makes this node one cell among several, where every tenant
 	// lives in exactly one cell (tenant.Tenant.Cell): a CONNECT of a tenant
 	// that lives elsewhere gets 0x9C use another server with the home cell's
@@ -99,7 +118,8 @@ type Config struct {
 // DefaultConfig returns the base path "/tether", broker.DefaultConfig (TCP on
 // :1883, 1 MiB packets, 7 day session cap, 1 KiB topics),
 // cluster.DefaultConfig (off), and metering, entitlements, audit and
-// placement at their packages' defaults (all off).
+// placement at their packages' defaults (all off), and tenant config at
+// tenantcfg.DefaultConfig (off).
 func DefaultConfig() Config {
 	return Config{
 		BasePath:     DefaultBasePath,
@@ -108,6 +128,7 @@ func DefaultConfig() Config {
 		Metering:     metering.DefaultConfig(),
 		Entitlements: metering.DefaultEntitlementConfig(),
 		Audit:        audit.DefaultConfig(),
+		TenantConfig: tenantcfg.DefaultConfig(),
 		Placement:    placement.DefaultConfig(),
 	}
 }

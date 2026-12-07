@@ -40,6 +40,7 @@ The root package is `tether`: the version and the sentinel errors. The rest foll
 - `perm/`: warden roles and their topic grants, and the loader the broker uses.
 - `service/`: tenant and device management on top of a store, keysmith and warden.
 - `metering/`: per-tenant usage sent to ledger every minute (the ledger adapter is in `extension/`).
+- `tenantcfg/`: per-tenant limit overrides and secrets kept outside the tenant record, behind a `Source` and `Store` and served from a cache at CONNECT (the vault adapter is in `extension/`).
 - `audit/`: the audit trail of connections, refusals, ACL denials, takeovers and admin changes, through a bounded non-blocking queue to chronicle (the chronicle adapter is in `extension/`).
 - `extension/`: the Forge extension, with `extension/contract/` for the dashboard contract.
 - `cmd/tether/`: the standalone server.

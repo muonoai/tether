@@ -45,6 +45,11 @@ type Cluster struct {
 	// from it. Leave it nil and the broker makes one on Conn.
 	Log *cluster.Log
 
+	// Claims turns the claim-check on (claim.go): payloads over a tenant's
+	// threshold go to Claims.Store, and the log and the retained bucket
+	// carry a reference instead. Nil: every payload travels whole.
+	Claims *Claims
+
 	// Members tracks the cell's live nodes. When it is set, New registers
 	// the broker's fence, unfence and dead-peer callbacks on it
 	// (clusterlive.go); starting and stopping it is the caller's job, Start
@@ -165,6 +170,12 @@ type clusterNode struct {
 	// earlier write and went again on its revision (persist).
 	ownWrites atomic.Uint64
 
+	// pinRedirects counts CONNECTs refused with 0x9C because their tenant
+	// is placed on other nodes, pinStrays the clients served here although
+	// it is (3.1.1, or no home advertises an address), and pinMoves the
+	// connections moved away with DISCONNECT 0x9C (clusterpin.go).
+	pinRedirects, pinStrays, pinMoves atomic.Uint64
+
 	// handoverLost counts log deliveries a same-node handover lost to the
 	// old connection and gave back to the replay (recoverHandover).
 	handoverLost atomic.Uint64
@@ -234,6 +245,9 @@ type clusterNode struct {
 
 	// controlNode is the control bus side (clustercontrol.go).
 	controlNode
+
+	// claimNode is the claim-check (claim.go).
+	claimNode
 
 	// Test seams, set before Start: afterAcquire runs in a CONNECT right
 	// after its key is acquired, before the session is registered;
@@ -320,6 +334,10 @@ func newClusterNode(c *Cluster, log *slog.Logger, deliver func(tenantID, name st
 		reaper:         newReaper(),
 		retainedNode:   newRetainedNode(),
 		sharedNode:     newSharedNode(),
+	}
+
+	if err := n.initClaims(c.Claims); err != nil {
+		return nil, err
 	}
 
 	if n.Log == nil {

@@ -19,9 +19,9 @@ import (
 // deadline of its own.
 const releaseWait = 30 * time.Second
 
-// RetainedMessage is one retained message, as ReleaseTenant hands it back
+// ReleasedRetained is one retained message, as ReleaseTenant hands it back
 // and ImportRetained takes it: the topic as the tenant's clients see it.
-type RetainedMessage struct {
+type ReleasedRetained struct {
 	Topic   string `json:"topic"`
 	Payload []byte `json:"payload"`
 	QoS     byte   `json:"qos"`
@@ -35,7 +35,7 @@ type Release struct {
 	// Retained are the tenant's retained messages that were deleted, sorted
 	// by topic, for ImportRetained in the tenant's new cell. Topics under
 	// $SYS are the broker's and are neither listed nor kept.
-	Retained []RetainedMessage `json:"retained"`
+	Retained []ReleasedRetained `json:"retained"`
 
 	// LogPurged reports that the tenant's queued QoS 1 and 2 messages were
 	// purged from the cell's log (cluster mode only).
@@ -97,7 +97,7 @@ func (b *Broker) ReleaseTenant(ctx context.Context, t *tenant.Tenant) (*Release,
 	b.UpdateTenant(t)
 	b.EnforcePlacement(ctx, t)
 
-	rel := &Release{Retained: []RetainedMessage{}}
+	rel := &Release{Retained: []ReleasedRetained{}}
 
 	var errs []error
 
@@ -185,8 +185,8 @@ func (b *Broker) tenantSessions(ctx context.Context, tenantID string) ([]string,
 
 // tenantRetained returns every retained message of tenantID but $SYS
 // topics, sorted by topic: from the cell's store in a cell, else from mochi.
-func (b *Broker) tenantRetained(ctx context.Context, tenantID string) ([]RetainedMessage, error) {
-	var out []RetainedMessage
+func (b *Broker) tenantRetained(ctx context.Context, tenantID string) ([]ReleasedRetained, error) {
+	var out []ReleasedRetained
 
 	if b.cluster != nil {
 		msgs, err := b.cluster.Retained.Load(ctx, tenantID)
@@ -199,7 +199,7 @@ func (b *Broker) tenantRetained(ctx context.Context, tenantID string) ([]Retaine
 				continue
 			}
 
-			out = append(out, RetainedMessage{Topic: m.Topic, Payload: m.Payload, QoS: m.QoS})
+			out = append(out, ReleasedRetained{Topic: m.Topic, Payload: m.Payload, QoS: m.QoS})
 		}
 	} else if srv := b.running(); srv != nil {
 		for name, pk := range srv.Topics.Retained.GetAll() {
@@ -208,11 +208,11 @@ func (b *Broker) tenantRetained(ctx context.Context, tenantID string) ([]Retaine
 				continue
 			}
 
-			out = append(out, RetainedMessage{Topic: rel, Payload: slices.Clone(pk.Payload), QoS: pk.FixedHeader.Qos})
+			out = append(out, ReleasedRetained{Topic: rel, Payload: slices.Clone(pk.Payload), QoS: pk.FixedHeader.Qos})
 		}
 	}
 
-	slices.SortFunc(out, func(x, y RetainedMessage) int { return strings.Compare(x.Topic, y.Topic) })
+	slices.SortFunc(out, func(x, y ReleasedRetained) int { return strings.Compare(x.Topic, y.Topic) })
 
 	return out, nil
 }
@@ -226,7 +226,7 @@ func (b *Broker) tenantRetained(ctx context.Context, tenantID string) ([]Retaine
 // retained and the failures joined; a topic under $SYS or an invalid one is
 // a failure. The tenant must live in this cell (tether.ErrConflict
 // otherwise, and while the broker is not running).
-func (b *Broker) ImportRetained(ctx context.Context, t *tenant.Tenant, msgs []RetainedMessage) (int, error) {
+func (b *Broker) ImportRetained(ctx context.Context, t *tenant.Tenant, msgs []ReleasedRetained) (int, error) {
 	if t == nil || t.ID.IsNil() {
 		return 0, fmt.Errorf("tether/broker: import retained: %w: no tenant", tether.ErrInvalidInput)
 	}

@@ -125,7 +125,7 @@ Tether listens to Keysmith and Warden, so the changes you make reach live connec
 | Disable a tenant | Every connection of that tenant is closed |
 | Change a tenant's limits | Applied from the next message |
 
-Limits live on the tenant, under `limits`: `max_connections`, `messages_per_second`, `burst`, `max_session_expiry` and `max_sessions`. Zero means unlimited (for the session expiry, the broker's default), and in JSON the session expiry is a duration in nanoseconds. `max_sessions` counts open connections plus the sessions persistent clients left behind, so one tenant can't fill the node with offline sessions, though a device coming back to its own session is never refused by it. In a cell the connection and rate limits cover the whole cell. `max_connections` counts the connections the other nodes report, and each node spends a share of the tenant's message rate that follows where its connections are, rebalanced every 10 seconds, so a burst can run a little over while the shares catch up. `max_sessions` stays per node. A tenant's `max_session_expiry` can only lower the broker's cap: a 5.0 client that asks for more is told the shorter value in its CONNACK, and a 3.1.1 persistent session simply gets the cap.
+Limits live on the tenant, under `limits`: `max_connections`, `messages_per_second`, `burst`, `max_session_expiry`, `max_sessions` and `claim_threshold` (see [Large payloads](#large-payloads)). Zero means unlimited (for the session expiry, the broker's default), and in JSON the session expiry is a duration in nanoseconds. `max_sessions` counts open connections plus the sessions persistent clients left behind, so one tenant can't fill the node with offline sessions, though a device coming back to its own session is never refused by it. In a cell the connection and rate limits cover the whole cell. `max_connections` counts the connections the other nodes report, and each node spends a share of the tenant's message rate that follows where its connections are, rebalanced every 10 seconds, so a burst can run a little over while the shares catch up. `max_sessions` stays per node. A tenant's `max_session_expiry` can only lower the broker's cap: a 5.0 client that asks for more is told the shorter value in its CONNACK, and a 3.1.1 persistent session simply gets the cap.
 
 ## Users and apps over JWT
 
@@ -301,6 +301,46 @@ A node that can't renew its lease for half of it fences itself: it drops its cli
 
 Cell-wide limits come from a load report each node publishes every `load_interval` (2 s, at most a third of the lease). A node that stops cleanly takes its report down on the way out, so its devices can reconnect to the others straight away, and one that dies drops out after three intervals. Nodes from before this release publish no report. While you upgrade a cell node by node, the connections on the old ones don't count against the cell's limits until they're upgraded too.
 
+### Large payloads
+
+A big payload doesn't have to go through JetStream. Turn on the claim-check and a QoS 1 or 2 message, or a retained one, whose payload is over 512 KiB goes to object storage through [Trove](https://github.com/xraph/trove) instead. The log and the retained bucket keep a small reference, and the node that delivers the message fetches the bytes back first, so your subscribers never see the difference. You need a Trove in the app (register trove's extension, or pass `WithTrove`), and every node needs the same encryption key:
+
+```yaml
+tether:
+  claim_check:
+    enabled: true
+    threshold: 524288        # bytes; a tenant's limits.claim_threshold beats it
+    bucket: tether-claims
+    encryption_key: "..."    # openssl rand -base64 32
+```
+
+Payloads are compressed with zstd and sealed with AES-256-GCM under a key derived for each tenant, and every object key carries its tenant, so a node won't fetch one tenant's object for another tenant's message. If a fetch fails, nothing is acked: a persistent session goes back to replaying from just before that message and tries again, a shared group hands the message back for later, and a retained message is fetched again in the background. A session that keeps no state (clean start) misses the message, as it would if its node couldn't deliver it at all. Log payloads stay as long as the log can hand out their reference, so once a whole hour of them is older than `log_max_age` plus two hours, the cell deletes it. Retained payloads go once no retained message points at them.
+
+The claim-check keeps large payloads off the log and out of the retained bucket, but it doesn't raise `max_packet_size` past what NATS carries, because a QoS 0 message still travels whole.
+
+The binary opens its own Trove from `server.claim_store.dsn`, on S3 (or anything that speaks the S3 API) or on local disk:
+
+```yaml
+server:
+  claim_store:
+    dsn: s3://eu-west-1/acme-tether-claims
+tether:
+  claim_check:
+    enabled: true
+```
+
+```sh
+export TETHER_CLAIM_KEY="$(openssl rand -base64 32)"   # the same on every node
+```
+
+With no key and secret in the DSN you get the AWS SDK's usual chain, so the `AWS_*` variables, `~/.aws` or the pod's role all work. For MinIO, or a DSN that does carry a secret, put the whole thing in `TETHER_CLAIM_STORE_DSN` and leave it out of the file:
+
+```sh
+export TETHER_CLAIM_STORE_DSN='s3://KEY:SECRET@us-east-1/tether-claims?endpoint=http://minio:9000&path_style=true'
+```
+
+The bucket comes from the DSN, and the node creates it when it's missing. If your role can't create buckets, make it beforehand: the node only needs to put, get, list and delete objects in it. `file:///var/lib/tether/claims` keeps the payloads on disk, which only works when every node of the cell sees the same directory, so it suits a cell on one host and not much else. `local://./data/claims` is the same thing relative to the working directory.
+
 ### PostgreSQL for a cell across hosts
 
 By default the binary keeps tenants, devices, keys and roles in a SQLite file. That's fine for one node, or for a cell on one machine. Once the nodes live on different hosts they need a database they can all reach, so switch the driver and give every node the same PostgreSQL:
@@ -438,6 +478,33 @@ The broker never waits on Chronicle. Events go on a queue of 10,000 and four wri
 
 Four metrics come with these parts, none with a tenant label: `forge_tether_metering_errors_total` (deltas Ledger didn't take and tenants the meter couldn't look up; a deleted tenant's leftover usage is dropped and logged once, not counted), `forge_tether_entitlement_checks_total{result}` with `allowed`, `denied` or `error`, `forge_tether_audit_dropped_total` and `forge_tether_audit_failures_total`.
 
+## Per-tenant limits and secrets in Vault
+
+A tenant's limits live on its record, and you set them with `PATCH /v1/tenants/:id`. When you want to change one tenant's limits without touching its plan, or keep a secret for one tenant (storage credentials, say), turn on `tenant_config` and keep them in [Vault](https://github.com/xraph/vault):
+
+```yaml
+extensions:
+  tether:
+    tenant_config:
+      enabled: true
+```
+
+The binary runs Vault for you when `tether.tenant_config.enabled` is true, on its own database (SQLite or PostgreSQL), with Vault's REST routes off and its tables created at start. Vault's own `vault:` section in the same file still applies, so that's where `app_id` and `encryption_key_env` go. Without an encryption key Vault stores secrets unencrypted and logs a warning. Vault's dashboard pages only show up when the binary runs with `--insecure-admin`. They don't check who's calling and they work on the whole of Vault's app, so on a dashboard without auth they'd let anyone past the admin token.
+
+In your own app, register Vault's extension (`github.com/xraph/vault/extension`), or Start fails with `ErrVaultRequired`. Mind you, Vault's extension doesn't create its own tables, so on a fresh SQL database build its store, call `Migrate` and pass it in with `WithStore`.
+
+Then set an override with `PUT /tether/v1/tenants/:id/limits/override`:
+
+```json
+{"max_connections": 50, "max_session_expiry": "24h"}
+```
+
+A field you set wins over the stored one, zero included, so an override can lift a cap as well as lower it. A field you leave out keeps the stored value. `GET /v1/tenants/:id/limits` shows the stored limits, the override and what the broker enforces, and `DELETE .../limits/override` removes it. Live connections take the change at once, on every node of a cell.
+
+The override is the tenant's own value of the `tether.limits` config entry in Vault, under the tenant's `external_id`, so you can edit it in Vault's dashboard too (in your own app, or the binary with `--insecure-admin`). The app-level value of that entry applies to every tenant without one of its own. A change made in Vault directly reaches new connections within 30 seconds and live ones at the next refresh (also 30 seconds). A value that doesn't parse is ignored and the last good one stays.
+
+Vault is never read per message. The broker reads a tenant's overrides at CONNECT from a cache, and only the first CONNECT after a change waits on Vault, two seconds at most. If Vault is down, tenants keep the last value read, and a tenant Tether never read connects on its stored limits. Other parts of your app can read a tenant's config and secrets from the same cache, through `Extension.TenantConfig()`. Secrets are a tenant's own: there's no app-level fallback, so one tenant never sees another's.
+
 ## Configuration
 
 The binary reads `--config <path>`, or `./tether.yaml` when that exists, and the defaults when it doesn't. A key you leave out keeps its default. [`tether.example.yaml`](tether.example.yaml) lists every key with a comment, and a test checks that it matches the defaults.
@@ -468,6 +535,7 @@ tether:
 | `server.sqlite_path` | `./data/tether.db` | The SQLite file for tenants, devices, keys and roles. Used when the driver is `sqlite` |
 | `server.database.driver` | `sqlite` | `sqlite` or `postgres` (`postgresql` works too). See [PostgreSQL for a cell across hosts](#postgresql-for-a-cell-across-hosts) |
 | `server.database.dsn` | empty | The PostgreSQL connection string, needed with `postgres`. `TETHER_DATABASE_DSN` overrides it |
+| `server.claim_store.dsn` | empty | Where the claim-check keeps large payloads: `s3://REGION/BUCKET`, `file:///path` or `local://./path`. Needed with the claim-check on. `TETHER_CLAIM_STORE_DSN` overrides it |
 | `tether.base_path` | `/tether` | Prefix for every REST route |
 | `tether.disable_routes` | `false` | Mounts no REST routes. The broker still runs |
 | `tether.grove_database` | empty | Which grove database to use when the container holds more than one |
@@ -481,13 +549,16 @@ tether:
 | `tether.broker.max_packet_size` | `1048576` | Largest MQTT packet, and the largest HTTP publish payload |
 | `tether.broker.max_topic_length` | `1024` | A longer topic is refused with reason code 0x90 |
 | `tether.broker.max_inflight` | `1024` | QoS 1 and 2 messages in flight per client, an offline session's queue included. Past it, messages for that client are dropped |
+| `tether.broker.max_keep_alive` | off | The longest keep alive a 5.0 client may use. One that asks for more, or for none, is told this one as Server Keep Alive on its CONNACK. 3.1.1 clients keep their own |
 | `tether.jwt` | off | Authsome JWT clients. See [Users and apps over JWT](#users-and-apps-over-jwt) |
 | `tether.cluster` | off | Run the node in a cell. See [Run a cell](#run-a-cell) and the commented block in [`tether.example.yaml`](tether.example.yaml) |
 | `tether.metering` | off | Send each tenant's usage to Ledger every `interval` (`60s`), under the keys in `features`. See [Billing and audit](#billing-and-audit) |
 | `tether.entitlements` | off | Refuse and disconnect, with 0x97, a tenant whose plan lacks one of `features` (`[tether.access]`), and answer its HTTP publishes with 403. Also `interval` (`60s`), `check_timeout` (`2s`) and `fail_open` (`10m`) |
 | `tether.audit` | off | Record the audit trail in Chronicle. Also `events` (every kind), `queue_size` (`10000`), `writers` (`4`) and `deny_window` (`1m`) |
+| `tether.tenant_config` | off | Per-tenant limit overrides and secrets in Vault. Also `cache_ttl` (`30s`), `retry_after` (`5s`), `timeout` (`2s`) and `refresh_interval` (`30s`). The binary runs Vault on its database when it's on. See [Per-tenant limits and secrets in Vault](#per-tenant-limits-and-secrets-in-vault) |
+| `tether.claim_check` | off | Keep payloads over `threshold` (512 KiB) out of the cell. Also `encryption_key` (`TETHER_CLAIM_KEY` overrides it), `disable_encryption`, `disable_compression`, `bucket`, `fetch_timeout` (`5s`) and `sweep_interval` (`10m`). See [Large payloads](#large-payloads) |
 
-Environment variables aren't a config source, with three exceptions. `TETHER_ADMIN_TOKEN` is read from the environment and never from the file, so the secret stays out of anything you commit. `TETHER_DATABASE_DSN` sets `server.database.dsn` and beats the file. `TETHER_NODE_ID` sets `tether.cluster.node_id`, and `--node-id` beats it. The `dashboard:` section of the same file belongs to the Forge dashboard.
+Environment variables aren't a config source, with five exceptions. `TETHER_ADMIN_TOKEN` is read from the environment and never from the file, so the secret stays out of anything you commit. `TETHER_DATABASE_DSN` sets `server.database.dsn`, `TETHER_CLAIM_STORE_DSN` sets `server.claim_store.dsn` and `TETHER_CLAIM_KEY` sets `tether.claim_check.encryption_key`, and each beats the file. `TETHER_NODE_ID` sets `tether.cluster.node_id`, and `--node-id` beats it. The `dashboard:` section of the same file belongs to the Forge dashboard.
 
 In your own app the `tether:` block goes under `extensions.tether` (or a top-level `tether`) in the Forge config, and `WithConfig` and `WithBrokerConfig` layer over it.
 
@@ -498,7 +569,7 @@ Everything in [Why Tether?](#why-tether) works on one node and in a cell. What i
 - Moving a tenant's sessions between cells. A moved tenant's clients start fresh sessions in their new cell.
 - `max_sessions` across a cell. Connection and rate limits already cover the whole cell, but `max_sessions` still counts per node.
 - Per-tenant caps on retained messages and subscriptions. A tenant can hold as many of either as its devices' grants allow, bounded only by the packet and topic limits.
-- A cell view in the dashboard. `overview.stats` reports one node at a time, and there's no page yet for the cell's nodes, its live rates or how much of its quota a tenant is using.
+- The dashboard pages for the cell. The contract already answers `nodes.list`, `rates.get` and `quotas.get`, but forge-dashboard's Tether plugin doesn't draw them yet.
 - Webhooks, outbound bridges, client certificate auth and MQTT 5 re-authentication.
 
 We ran the Eclipse Paho interoperability suite against one node and against a three-node cell on 2 November 2026. MQTT 3.1.1 passed 8 of 10 tests on both. MQTT 5.0 passed 19 of 27 on one node and 22 of 27 in the cell. The one Tether bug it found, a delayed will that went missing in a cell, was fixed the same day, though we haven't rerun the suite since. Every other failure comes from the test harness, the suite's own Python client, mochi, or one of two things Tether doesn't do: a server keep alive, and topic aliases, which stay off so a client can't name a topic the ACL never checked. [`interop/RESULTS.md`](interop/RESULTS.md) goes through them test by test, and [`interop/README.md`](interop/README.md) shows you how to run it yourself.

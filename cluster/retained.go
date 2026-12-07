@@ -57,6 +57,9 @@ type retainedValue struct {
 	Origin      string    `json:"origin,omitempty"`
 	ClientID    string    `json:"client_id,omitempty"`
 	PublishedAt time.Time `json:"published_at,omitzero"`
+	// Claim names the object holding the payload when the broker's
+	// claim-check moved it out of the bucket; Payload is empty then.
+	Claim *Claim `json:"claim,omitempty"`
 }
 
 // NewRetained returns the retained store of the cell cfg describes, over c.
@@ -70,7 +73,17 @@ func (r *Retained) handles(ctx context.Context) (*retainedHandles, error) {
 		return h, nil
 	}
 
-	kv, err := r.c.js.KeyValue(ctx, r.bucket)
+	// Opening the bucket reads its stream's info, which goes unanswered
+	// while the stream elects a leader: sent again (retryUnanswered).
+	var kv jetstream.KeyValue
+
+	err := retryUnanswered(ctx, func(actx context.Context) error {
+		var oerr error
+
+		kv, oerr = r.c.js.KeyValue(actx, r.bucket)
+
+		return oerr
+	})
 	if err != nil {
 		return nil, r.wrapErr("open retained bucket", err)
 	}
@@ -132,10 +145,11 @@ func retainedTenantFilters(tenant string) []string {
 // Put stores msg as the retained message of topic in tenant, replacing the one
 // before. It returns once JetStream has committed the write.
 //
-// msg.Payload, QoS, Props, Origin, ClientID and PublishedAt are stored (a zero
-// PublishedAt becomes the current time); Tenant, Topic, Seq and Retain are
-// ignored. An empty payload deletes the topic's retained message instead, as
-// MQTT says. A positive expiry makes the key expire after it, rounded up to
+// msg.Payload, QoS, Props, Origin, ClientID, PublishedAt and Claim are stored
+// (a zero PublishedAt becomes the current time); Tenant, Topic, Seq and Retain
+// are ignored. An empty payload with no Claim deletes the topic's retained
+// message instead, as MQTT says. A Claim stands in for the payload, which must
+// then be empty. A positive expiry makes the key expire after it, rounded up to
 // whole seconds and at least one; pass the time left of the message's MQTT 5
 // expiry interval. When it runs out JetStream replaces the message with a
 // limit marker and watchers see the topic deleted.
@@ -155,8 +169,18 @@ func (r *Retained) Put(ctx context.Context, tenant, topic string, msg LogMessage
 		return fmt.Errorf("cluster: put retained: QoS %d: %w", msg.QoS, tether.ErrInvalidInput)
 	}
 
-	if len(msg.Payload) == 0 {
+	if len(msg.Payload) == 0 && msg.Claim.IsZero() {
 		return r.Delete(ctx, tenant, topic)
+	}
+
+	if !msg.Claim.IsZero() {
+		if len(msg.Payload) > 0 {
+			return fmt.Errorf("cluster: put retained: a claim-checked message has a payload: %w", tether.ErrInvalidInput)
+		}
+
+		if err = msg.Claim.check(); err != nil {
+			return fmt.Errorf("cluster: put retained: %w", err)
+		}
 	}
 
 	at := msg.PublishedAt
@@ -229,10 +253,17 @@ func (r *Retained) Check(msg LogMessage) error {
 
 // encodeRetained is the bucket value Put stores for msg, published at at.
 func encodeRetained(msg LogMessage, at time.Time) ([]byte, error) {
-	data, err := json.Marshal(retainedValue{
+	v := retainedValue{
 		Payload: msg.Payload, QoS: msg.QoS, Props: msg.Props,
 		Origin: msg.Origin, ClientID: msg.ClientID, PublishedAt: at.UTC(),
-	})
+	}
+
+	if !msg.Claim.IsZero() {
+		c := msg.Claim
+		v.Claim = &c
+	}
+
+	data, err := json.Marshal(v)
 	if err != nil {
 		return nil, fmt.Errorf("cluster: put retained: encode: %w", err)
 	}
@@ -283,10 +314,20 @@ func decodeRetained(key string, rev uint64, data []byte) (LogMessage, error) {
 		return LogMessage{}, fmt.Errorf("cluster: retained value of %q: %w", key, err)
 	}
 
-	return LogMessage{
+	msg := LogMessage{
 		Seq: rev, Tenant: tenant, Topic: topic, Payload: v.Payload, QoS: v.QoS, Retain: true,
 		Props: v.Props, Origin: v.Origin, ClientID: v.ClientID, PublishedAt: v.PublishedAt,
-	}, nil
+	}
+
+	if v.Claim != nil {
+		if err := v.Claim.check(); err != nil {
+			return LogMessage{}, fmt.Errorf("cluster: retained value of %q: %w", key, err)
+		}
+
+		msg.Claim = *v.Claim
+	}
+
+	return msg, nil
 }
 
 // Load returns every retained message of tenant, "$" topics included, sorted by

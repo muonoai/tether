@@ -35,6 +35,23 @@ server:
     #   postgres://tether:secret@db.internal:5432/tether?sslmode=require
     dsn: ""
 
+  # Where the claim-check (tether.claim_check below) keeps the payloads it
+  # takes out of the cell's log. Ignored while the claim-check is off.
+  claim_store:
+    # One of:
+    #   s3://us-east-1/tether-claims
+    #   s3://KEY:SECRET@us-east-1/tether-claims?endpoint=http://minio:9000&path_style=true
+    #   file:///var/lib/tether/claims    (one host only: every node of the
+    #                                     cell must see the same files)
+    #   local://./data/claims            (relative to the working directory)
+    # Without a key and secret, s3 takes the AWS SDK's usual chain: the
+    # AWS_* variables, ~/.aws, or the instance or pod role. The bucket comes
+    # from the DSN and is created at startup when it is missing; a role that
+    # can't create buckets needs it made beforehand. Set
+    # TETHER_CLAIM_STORE_DSN instead when the DSN holds a secret; it wins
+    # over this key.
+    dsn: ""
+
 # Tether's own settings. The same keys work under extensions.tether when you
 # mount the extension in your own Forge app.
 tether:
@@ -94,6 +111,12 @@ tether:
     # client, the queue of an offline session included. Past it, messages for
     # that client are dropped.
     max_inflight: 1024
+
+    # The longest keep alive a 5.0 client may use. One that asks for more, or
+    # for none, is told this one in its CONNACK, so a dead connection is
+    # noticed within one and a half times it. Off when unset; 3.1.1 clients
+    # keep their own whatever it says.
+    # max_keep_alive: 5m
 
   # Lets users and service accounts connect with an authsome JWT as the MQTT
   # password (username = the token's sub), next to device keys. Off while
@@ -156,6 +179,14 @@ tether:
   #                         # ownership key; every node reads both layouts, and sessions
   #                         # are written whole while a live node runs an older release.
   #                         # Once it is on, do not go back to such a release
+  #
+  #   # Large-tenant pinning. A node that lists tenants serves only them while
+  #   # any node of their set is up; the other tenants go to the nodes that
+  #   # list none. Route each tenant's hostname to its nodes at the load
+  #   # balancer; a 5.0 client that lands on the wrong node is sent on with
+  #   # CONNACK 0x9C and the advertised address of a right one.
+  #   pinned_tenants: []   # Tether tenant IDs (ttnt_...)
+  #   advertise: ""        # host:port clients reach this node at directly
 
   # Run this node as one cell among several. Every tenant lives in exactly
   # one cell, and the nodes of every cell share one control plane (the same
@@ -181,6 +212,37 @@ tether:
   #     fallback_cell: ""
   #     hello_timeout: 5s
   #     dial_timeout: 5s
+
+  # Keep large payloads out of the cell. A QoS 1 or 2 message, or a retained
+  # one, whose payload is over the threshold goes to the store in
+  # server.claim_store, compressed and encrypted, and the cell's log carries
+  # a reference to it. The node that delivers the message fetches it back, so
+  # subscribers get the bytes that were published. It needs the cluster.
+  claim_check:
+    enabled: false
+
+    # The payload size in bytes above which a message goes to the store, for
+    # a tenant whose limits set no claim_threshold. 0 means 512 KiB.
+    threshold: 0
+
+    # The master key: 32 random bytes in base64 (openssl rand -base64 32).
+    # Each tenant's payloads are sealed with a key derived from it, and every
+    # node of the cell needs the same one. Prefer the TETHER_CLAIM_KEY
+    # environment variable, which wins over this key.
+    encryption_key: ""
+    disable_encryption: false
+    disable_compression: false
+
+    # The bucket, for file:// and local:// stores. Empty means
+    # tether-claims. An s3 DSN names its own bucket, so leave it empty there.
+    bucket: ""
+
+    # The longest one fetch from the store may take. 0 means 5s.
+    fetch_timeout: 0s
+
+    # How often the cell deletes payloads nothing can read any more. 0 means
+    # 10m.
+    sweep_interval: 0s
 
   # Send each tenant's usage to Ledger, under the tenant's app_id and
   # external_id. Turning it on makes the binary run Ledger on the database
@@ -240,6 +302,31 @@ tether:
     # reason, remote host and username), within this window become one
     # event, with the number of repeats.
     deny_window: 1m
+
+  # Keep per-tenant limit overrides and secrets in Vault, set through
+  # PUT /tether/v1/tenants/:id/limits/override. Turning it on makes the
+  # binary run Vault on the database above and create its tables at start;
+  # its own settings (app_id, encryption_key_env) go in a vault: section.
+  # Vault's dashboard pages show up only with --insecure-admin, since they
+  # don't check who is calling.
+  tenant_config:
+    enabled: false
+
+    # How long a value read from Vault is served before it is read again.
+    # Only a tenant's first read waits; after that a stale value is served
+    # while the new one loads.
+    cache_ttl: 30s
+
+    # How long a failed read is remembered before Vault is asked again.
+    retry_after: 5s
+
+    # The longest one read from Vault may take. Under 10s.
+    timeout: 2s
+
+    # How often each node rereads the values of its connected tenants, so a
+    # change made in Vault directly reaches connections that never
+    # reconnect.
+    refresh_interval: 30s
 
 # The dashboard has its own section (dashboard:), and its auth is off by
 # default. While it is off, Tether's dashboard pages refuse every request

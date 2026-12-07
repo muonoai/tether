@@ -20,7 +20,14 @@ contributor:
 # which of the two the caller is.
 #
 # Intents that call the broker (overview.stats, clients.*, sessions.*,
-# retained.*) answer UNAVAILABLE while the broker is not running.
+# retained.*, subscriptions.list, quotas.get, rates.get, nodes.list) answer
+# UNAVAILABLE while the broker is not running.
+#
+# In a cell, clients.list, subscriptions.list and retained.* cover the whole
+# cell (the session and retained stores), and rates.get, quotas.get and
+# nodes.list read the load reports every node publishes. overview.stats is
+# this node's. nodes.list is for operators only: a node's totals span every
+# tenant on it.
 intents:
   # Reads
   - { name: session.info,      kind: query, version: 1, capability: read }
@@ -33,15 +40,22 @@ intents:
   - { name: roles.topics.get,  kind: query, version: 1, capability: read }
   - { name: clients.list,      kind: query, version: 1, capability: read }
   - { name: retained.list,     kind: query, version: 1, capability: read }
+  - { name: retained.get,      kind: query, version: 1, capability: read }
+  - { name: subscriptions.list, kind: query, version: 1, capability: read }
+  - { name: quotas.get,        kind: query, version: 1, capability: read }
+  - { name: rates.get,         kind: query, version: 1, capability: read }
+  - { name: nodes.list,        kind: query, version: 1, capability: read }
 
   # Tenants. A change to a tenant's limits or enabled flag reaches its live
   # connections, so the client list and the counters move with it.
   - { name: tenants.create, kind: command, version: 1, capability: write,
       invalidates: [tenants.list, overview.stats] }
+  # tenants.update with limits is the quota command: quotas.get reads the
+  # same limits.
   - { name: tenants.update, kind: command, version: 1, capability: write,
-      invalidates: [tenants.list, tenants.get, clients.list, overview.stats] }
+      invalidates: [tenants.list, tenants.get, clients.list, overview.stats, quotas.get] }
   - { name: tenants.delete, kind: command, version: 1, capability: write,
-      invalidates: [tenants.list, tenants.get, clients.list, overview.stats] }
+      invalidates: [tenants.list, tenants.get, clients.list, overview.stats, quotas.get] }
 
   # Devices. provision and rotate answer with the raw key once (the
   # dispatcher never keeps that response for replay). Revoke and delete end
@@ -51,11 +65,12 @@ intents:
   - { name: devices.rotate, kind: command, version: 1, capability: write,
       invalidates: [devices.list, devices.get] }
   - { name: devices.revoke, kind: command, version: 1, capability: write,
-      invalidates: [devices.list, devices.get, clients.list, overview.stats] }
+      invalidates: [devices.list, devices.get, clients.list, subscriptions.list, overview.stats] }
   - { name: devices.delete, kind: command, version: 1, capability: write,
-      invalidates: [devices.list, devices.get, clients.list, overview.stats] }
+      invalidates: [devices.list, devices.get, clients.list, subscriptions.list, overview.stats] }
+  # A narrowed grant drops the live subscriptions it no longer covers.
   - { name: devices.roles.set, kind: command, version: 1, capability: write,
-      invalidates: [devices.list, devices.get] }
+      invalidates: [devices.list, devices.get, subscriptions.list] }
 
   # Roles and their topic grants. A role in use by a device cannot be
   # deleted (CONFLICT), nor one that is another role's parent.
@@ -64,12 +79,12 @@ intents:
   - { name: roles.delete, kind: command, version: 1, capability: write,
       invalidates: [roles.list, roles.topics.get] }
   - { name: roles.topics.set, kind: command, version: 1, capability: write,
-      invalidates: [roles.list, roles.topics.get] }
+      invalidates: [roles.list, roles.topics.get, subscriptions.list] }
 
   # Live clients and retained messages.
   - { name: clients.kick, kind: command, version: 1, capability: write,
-      invalidates: [clients.list, overview.stats] }
+      invalidates: [clients.list, subscriptions.list, overview.stats, quotas.get] }
   - { name: sessions.delete, kind: command, version: 1, capability: write,
-      invalidates: [clients.list, overview.stats] }
+      invalidates: [clients.list, subscriptions.list, overview.stats, quotas.get] }
   - { name: retained.delete, kind: command, version: 1, capability: write,
-      invalidates: [retained.list, overview.stats] }
+      invalidates: [retained.list, retained.get, overview.stats] }

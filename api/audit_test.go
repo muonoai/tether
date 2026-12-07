@@ -143,6 +143,9 @@ func TestAdminAuditCoversEveryChange(t *testing.T) {
 	d := e.provision(tid, "pump", nil)
 
 	expect(t, e.do(http.MethodPatch, base, map[string]any{"name": "renamed"}), http.StatusOK)
+	// No per-tenant config here: 501, recorded as a failure all the same.
+	expect(t, e.do(http.MethodPut, base+"/limits/override", map[string]any{"burst": 1}), http.StatusNotImplemented)
+	expect(t, e.do(http.MethodDelete, base+"/limits/override", nil), http.StatusNotImplemented)
 	expect(t, e.do(http.MethodPost, base+"/roles", map[string]any{"slug": "reader"}), http.StatusCreated)
 	expect(t, e.do(http.MethodPut, base+"/roles/reader/topics",
 		map[string]any{"publish": []string{}, "subscribe": []string{"a/#"}}), http.StatusOK)
@@ -156,7 +159,7 @@ func TestAdminAuditCoversEveryChange(t *testing.T) {
 	expect(t, e.do(http.MethodDelete, base, nil), http.StatusNoContent)
 
 	for _, action := range []string{
-		audit.ActionTenantCreate, audit.ActionTenantUpdate, audit.ActionTenantDelete,
+		audit.ActionTenantCreate, audit.ActionTenantUpdate, audit.ActionTenantDelete, audit.ActionTenantLimits,
 		audit.ActionDeviceProvision, audit.ActionDeviceRotate, audit.ActionDeviceRoles, audit.ActionDeviceDelete,
 		audit.ActionRoleCreate, audit.ActionRoleTopics, audit.ActionRoleDelete,
 		audit.ActionSessionDelete, audit.ActionRetainedDelete,

@@ -35,8 +35,11 @@ type clientState struct {
 	tenant atomic.Pointer[tenant.Tenant]
 	grants atomic.Pointer[grants]
 
-	// serverRef is the Server Reference of a DISCONNECT 0x9D server moved
-	// on its way to the client (disconnectMoved). Nil sends none.
+	// serverRef is the Server Reference of the DISCONNECT on its way to the
+	// client: 0x9D server moved to the tenant's new cell (disconnectMoved,
+	// placement.go), or 0x9C use another server to the node its tenant is
+	// pinned to (clusterpin.go). Nil sends none, and a connection with one
+	// set is already being moved.
 	serverRef atomic.Pointer[string]
 
 	reloadMu sync.Mutex
@@ -304,8 +307,9 @@ const (
 // the new connection during a session takeover. byID points at the state of
 // the connection that currently owns a namespaced client ID.
 //
-// refusals holds the CONNACK reason (and, for a redirect, the Server
-// Reference) a refused connection should get, from OnConnectAuthenticate
+// refusals holds the CONNACK reason a refused connection should get, and,
+// for a redirect, the Server Reference (placement.go, clusterpin.go), from
+// OnConnectAuthenticate
 // until OnPacketEncode rewrites mochi's default CONNACK.
 //
 // closing holds the states a sweep or a stale bind dropped, whose
@@ -624,12 +628,12 @@ func (r *registry) takeRefusal(cl *mqtt.Client) (refusal, bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
-	ref, ok := r.refusals[cl]
+	rf, ok := r.refusals[cl]
 	if ok {
 		delete(r.refusals, cl)
 	}
 
-	return ref, ok
+	return rf, ok
 }
 
 // namespacedID is the client ID mochi stores for a tenant's client.

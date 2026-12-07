@@ -23,13 +23,14 @@ type Ack struct {
 
 // Limits caps what one tenant may do. Zero means the broker default, and
 // unlimited for maxConnections, messagesPerSecond and maxSessions (see
-// tenant.Limits).
+// tenant.Limits). claimThreshold is in bytes.
 type Limits struct {
 	MaxConnections          int     `json:"maxConnections"`
 	MessagesPerSecond       float64 `json:"messagesPerSecond"`
 	Burst                   int     `json:"burst"`
 	MaxSessionExpirySeconds int64   `json:"maxSessionExpirySeconds"`
 	MaxSessions             int     `json:"maxSessions"`
+	ClaimThreshold          int     `json:"claimThreshold"`
 }
 
 // Tenant is one isolated customer of the broker.
@@ -102,6 +103,92 @@ type Stats struct {
 	MessagesOut   uint64 `json:"messagesOut"`
 }
 
+// Subscription is one subscription of one of a tenant's sessions: one row
+// per filter. NoLocal, RetainAsPublished and RetainHandling are the MQTT 5
+// options, all zero for a 3.1.1 client.
+type Subscription struct {
+	ClientID          string `json:"clientId"`
+	Filter            string `json:"filter"`
+	QoS               int    `json:"qos"`
+	NoLocal           bool   `json:"noLocal"`
+	RetainAsPublished bool   `json:"retainAsPublished"`
+	RetainHandling    int    `json:"retainHandling"`
+	Identifier        int    `json:"identifier,omitempty"`
+	Connected         bool   `json:"connected"`
+}
+
+// RetainedMessage is one retained message with the head of its payload:
+// at most retainedPreviewBytes of it, base64 in JSON, with Truncated set
+// when there is more. Size is the whole payload's length.
+type RetainedMessage struct {
+	Topic         string `json:"topic"`
+	QoS           int    `json:"qos"`
+	Size          int    `json:"size"`
+	Payload       []byte `json:"payload"`
+	Truncated     bool   `json:"truncated"`
+	ContentType   string `json:"contentType,omitempty"`
+	PayloadFormat *int   `json:"payloadFormat,omitempty"`
+}
+
+// RateFigures are per-second rates of traffic, from two samples of the
+// cumulative counters one load interval apart.
+type RateFigures struct {
+	MessagesInPerSec  float64 `json:"messagesInPerSec"`
+	MessagesOutPerSec float64 `json:"messagesOutPerSec"`
+	BytesInPerSec     float64 `json:"bytesInPerSec"`
+	BytesOutPerSec    float64 `json:"bytesOutPerSec"`
+}
+
+// Rates is the answer of rates.get: Scope "tenant" with a TenantID, or
+// "cell" for every tenant on every node this node knows. At is when this
+// node read them.
+type Rates struct {
+	Scope    string    `json:"scope"`
+	TenantID string    `json:"tenantId,omitempty"`
+	At       time.Time `json:"at"`
+	RateFigures
+}
+
+// Quota is a tenant's limits next to what it uses of them. Connections and
+// MessagesInPerSec are the cell's, as the limits count them; Sessions is
+// this node's, since MaxSessions is a limit per node. Burst and
+// SessionExpirySeconds are what the broker applies where a limit is zero.
+// Share is the part of the rate and burst this node may spend: 1 outside a
+// cell.
+type Quota struct {
+	TenantID             string  `json:"tenantId"`
+	NodeID               string  `json:"nodeId"`
+	Limits               Limits  `json:"limits"`
+	Burst                int     `json:"burst"`
+	SessionExpirySeconds uint32  `json:"sessionExpirySeconds"`
+	Connections          int     `json:"connections"`
+	Sessions             int     `json:"sessions"`
+	MessagesInPerSec     float64 `json:"messagesInPerSec"`
+	Share                float64 `json:"share"`
+}
+
+// Node is one node of the cell as the answering node sees it: itself live,
+// every other node from its latest load report. The counters are each
+// node's since its own start.
+type Node struct {
+	NodeID            string      `json:"nodeId"`
+	Self              bool        `json:"self"`
+	StartedAt         time.Time   `json:"startedAt"`
+	At                time.Time   `json:"at"`
+	Connections       int         `json:"connections"`
+	MessagesIn        uint64      `json:"messagesIn"`
+	MessagesOut       uint64      `json:"messagesOut"`
+	BytesIn           uint64      `json:"bytesIn"`
+	BytesOut          uint64      `json:"bytesOut"`
+	ConnectionSeconds int64       `json:"connectionSeconds"`
+	Rates             RateFigures `json:"rates"`
+	// PinnedTenants is the tenants the node is reserved for (large-tenant
+	// pinning), never null; empty for a node open to every tenant. Advertise
+	// is the address it sends redirected clients to, "" when it sets none.
+	PinnedTenants []string `json:"pinnedTenants"`
+	Advertise     string   `json:"advertise"`
+}
+
 // TopicRules is a role's topic grants. Each list is never null.
 type TopicRules struct {
 	RoleSlug  string   `json:"roleSlug"`
@@ -149,6 +236,18 @@ type (
 	RetainedList struct {
 		Items []Retained `json:"items"`
 	}
+
+	// SubscriptionList is the answer of subscriptions.list.
+	SubscriptionList struct {
+		Items []Subscription `json:"items"`
+	}
+
+	// NodeList is the answer of nodes.list. Clustered is false for a
+	// broker that runs alone, whose one row is named "single".
+	NodeList struct {
+		Clustered bool   `json:"clustered"`
+		Items     []Node `json:"items"`
+	}
 )
 
 // Inputs. Params (queries) and payload (commands) decode into the same
@@ -160,12 +259,14 @@ type PageInput struct {
 	Offset int `json:"offset"`
 }
 
-// TenantRef names a tenant: tenants.get, tenants.delete, clients.list.
+// TenantRef names a tenant: tenants.get, tenants.delete, clients.list,
+// quotas.get.
 type TenantRef struct {
 	TenantID string `json:"tenantId"`
 }
 
-// StatsInput is overview.stats. An empty TenantID is the node total.
+// StatsInput is overview.stats and rates.get. An empty TenantID is the
+// total over every tenant, for an operator.
 type StatsInput struct {
 	TenantID string `json:"tenantId"`
 }
@@ -272,7 +373,14 @@ type RetainedListInput struct {
 	Filter   string `json:"filter"`
 }
 
-// RetainedRef names a retained topic: retained.delete.
+// SubscriptionListInput is subscriptions.list. A ClientID narrows the list
+// to that session's subscriptions.
+type SubscriptionListInput struct {
+	TenantID string `json:"tenantId"`
+	ClientID string `json:"clientId"`
+}
+
+// RetainedRef names a retained topic: retained.get, retained.delete.
 type RetainedRef struct {
 	TenantID string `json:"tenantId"`
 	Topic    string `json:"topic"`
@@ -294,7 +402,7 @@ func seconds(name string, n int64) (time.Duration, error) {
 // toLimits converts wire limits to tenant limits. Negative limits are
 // invalid: the limiter would read them as "unlimited".
 func toLimits(l Limits) (tenant.Limits, error) {
-	if l.MaxConnections < 0 || l.MessagesPerSecond < 0 || l.Burst < 0 || l.MaxSessions < 0 {
+	if l.MaxConnections < 0 || l.MessagesPerSecond < 0 || l.Burst < 0 || l.MaxSessions < 0 || l.ClaimThreshold < 0 {
 		return tenant.Limits{}, fmt.Errorf("%w: limits must not be negative", tether.ErrInvalidInput)
 	}
 
@@ -309,6 +417,7 @@ func toLimits(l Limits) (tenant.Limits, error) {
 		Burst:             l.Burst,
 		MaxSessionExpiry:  expiry,
 		MaxSessions:       l.MaxSessions,
+		ClaimThreshold:    l.ClaimThreshold,
 	}, nil
 }
 
@@ -319,6 +428,7 @@ func fromLimits(l tenant.Limits) Limits {
 		Burst:                   l.Burst,
 		MaxSessionExpirySeconds: int64(l.MaxSessionExpiry / time.Second),
 		MaxSessions:             l.MaxSessions,
+		ClaimThreshold:          l.ClaimThreshold,
 	}
 }
 

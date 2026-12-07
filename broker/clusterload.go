@@ -85,6 +85,13 @@ type NodeUsage struct {
 
 	// Rates sums the node's tenants' rates.
 	Rates Rates
+
+	// PinnedTenants is the node's cluster.Config.PinnedTenants and Advertise
+	// its cluster.Config.Advertise, the large-tenant pinning it announces in
+	// its heartbeat (cluster/pin.go). For another node they are empty until
+	// its heartbeat is seen, and while this node is fenced.
+	PinnedTenants []string
+	Advertise     string
 }
 
 // loadSnap is one node's counters at one moment: one of its load reports, or
@@ -516,12 +523,31 @@ func (b *Broker) TenantRates(tenantID string) Rates {
 }
 
 // Nodes lists the cell's nodes this node knows, itself included, sorted by
-// node ID: this node from its live usage, every other from its latest report.
-// Outside a cell it is one row, NodeID "" and Self true.
+// node ID: this node from its live usage, every other from its latest report,
+// and each node's pins and address from its members heartbeat. Outside a cell
+// it is one row, NodeID "" and Self true.
 func (b *Broker) Nodes() []NodeUsage {
 	now := time.Now()
 
 	self := NodeUsage{NodeID: b.selfNodeID(), Self: true, StartedAt: b.StartedAt(), At: now}
+
+	// Pins come from the members heartbeats, read before load.mu, which is a
+	// leaf.
+	var members map[string]cluster.Node
+
+	if c := b.cluster; c != nil {
+		self.PinnedTenants = slices.Clone(c.Config.PinnedTenants)
+		self.Advertise = c.Config.Advertise
+
+		if c.Members != nil {
+			nodes := c.Members.Nodes()
+			members = make(map[string]cluster.Node, len(nodes))
+
+			for _, nd := range nodes {
+				members[nd.ID] = nd
+			}
+		}
+	}
 
 	for _, u := range b.usageAt(now) {
 		addUsage(&self.Totals, u)
@@ -541,6 +567,11 @@ func (b *Broker) Nodes() []NodeUsage {
 		}
 
 		n := NodeUsage{NodeID: id, StartedAt: p.last.startedAt, At: p.last.at, Rates: nodeRates(p.prev, p.last)}
+
+		if nd, ok := members[id]; ok {
+			n.PinnedTenants = slices.Clone(nd.Tenants)
+			n.Advertise = nd.Addr
+		}
 
 		for _, tl := range p.last.tenants {
 			addUsage(&n.Totals, usageOfLoad(tl))

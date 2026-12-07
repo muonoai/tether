@@ -275,6 +275,9 @@ func dial5(t *testing.T, addr string, cp *paho.Connect) (*client5, *paho.Connack
 	discs := make(chan *paho.Disconnect, 1)
 	c := paho.NewClient(paho.ClientConfig{
 		Conn: conn,
+		// paho waits 10 s for a CONNACK, SUBACK or PUBACK unless told
+		// otherwise, which waitScale would not stretch.
+		PacketTimeout: waitTimeout,
 		OnPublishReceived: []func(paho.PublishReceived) (bool, error){
 			func(pr paho.PublishReceived) (bool, error) {
 				m := message{Topic: pr.Packet.Topic, Payload: string(pr.Packet.Payload)}

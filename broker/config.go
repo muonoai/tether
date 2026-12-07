@@ -62,6 +62,14 @@ type Config struct {
 	// Past it, further messages for that client are dropped. Zero means
 	// DefaultMaxInflight (1024; mochi's own default is 8192).
 	MaxInflight uint16 `yaml:"max_inflight" json:"max_inflight"`
+
+	// MaxKeepAlive caps the keep alive a 5.0 client may ask for, in whole
+	// seconds. A client asking for more, or for none (0), gets this one in
+	// the CONNACK's Server Keep Alive and must use it, so a dead connection
+	// is noticed within one and a half times it. Zero leaves every client's
+	// keep alive as it asked. 3.1.1 has no way to tell a client, so its
+	// clients keep theirs.
+	MaxKeepAlive time.Duration `yaml:"max_keep_alive" json:"max_keep_alive"`
 }
 
 // DefaultConfig returns a config with a TCP listener on :1883, a 7 day
@@ -100,6 +108,10 @@ func (c Config) withDefaults() (Config, error) {
 		return c, invalid("max_session_expiry must not be negative")
 	case c.MaxTopicLength < 0:
 		return c, invalid("max_topic_length must not be negative")
+	case c.MaxKeepAlive < 0 || c.MaxKeepAlive > math.MaxUint16*time.Second:
+		return c, invalid("max_keep_alive must be between 0 and 65535s")
+	case c.MaxKeepAlive%time.Second != 0:
+		return c, invalid("max_keep_alive must be whole seconds")
 	case c.TCPAddress == "" && c.TLS == nil && c.WebSocketAddress == "":
 		return c, invalid("no listener configured")
 	case c.TLS != nil && (c.TLS.Address == "" || c.TLS.CertFile == "" || c.TLS.KeyFile == ""):
@@ -113,6 +125,20 @@ func (c Config) withDefaults() (Config, error) {
 // MQTT can carry.
 func (c Config) sessionExpirySeconds() uint32 {
 	return durationSeconds(c.MaxSessionExpiry)
+}
+
+// keepAliveCap is MaxKeepAlive in seconds, 0 for no cap.
+func (c Config) keepAliveCap() uint16 {
+	s := c.MaxKeepAlive / time.Second
+
+	switch {
+	case s <= 0:
+		return 0
+	case s > math.MaxUint16:
+		return math.MaxUint16
+	}
+
+	return uint16(s)
 }
 
 // durationSeconds is d in whole seconds, clamped to what MQTT can carry.

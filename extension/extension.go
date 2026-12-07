@@ -29,6 +29,7 @@ import (
 	"github.com/xraph/grove"
 	"github.com/xraph/keysmith"
 	keysmithext "github.com/xraph/keysmith/extension"
+	"github.com/xraph/trove"
 	"github.com/xraph/vessel"
 	"github.com/xraph/warden"
 	wardenplugin "github.com/xraph/warden/plugin"
@@ -46,6 +47,7 @@ import (
 	"github.com/muonoai/tether/store"
 	"github.com/muonoai/tether/store/postgres"
 	"github.com/muonoai/tether/store/sqlite"
+	"github.com/muonoai/tether/tenantcfg"
 )
 
 // ExtensionName is the name Tether registers with Forge.
@@ -93,6 +95,7 @@ type Extension struct {
 
 	// Set by options.
 	store               store.Store
+	trove               *trove.Trove
 	adminMiddleware     []forge.Middleware
 	insecureAdminRoutes bool
 	insecureDashboard   bool
@@ -128,6 +131,14 @@ type Extension struct {
 	// product is what Start made for metering, entitlements and audit, for
 	// this broker run. Stop ends it around the broker's Stop.
 	product *product
+	// tenantCfg is what Start made for per-tenant config, nil when it is
+	// off. Stop ends its refresh before the broker's Stop.
+	tenantCfg *tenantConfig
+
+	// cfgStore is the per-tenant config store WithTenantConfigStore gave;
+	// nil reads vault from the container.
+	cfgStore tenantcfg.Store
+
 	// sweeper is the placement sweep of this broker run, nil with placement
 	// off. Stop ends it before the broker's Stop.
 	sweeper *placement.Sweeper
@@ -145,13 +156,14 @@ func New(opts ...Option) *Extension {
 		ksPlugin:      events.NewKeysmithPlugin(),
 		wdPlugin:      events.NewWardenPlugin(nil),
 	}
-	// grove, ledger and chronicle are optional: forge skips a dependency
-	// that is not registered. When the grove extension is there it
-	// registers first, so its database and migration registry exist when
-	// Register looks for them. Ledger and chronicle start before Tether and
-	// stop after it, so the meter's last window and the audit drain reach
-	// them.
-	e.SetDependencies([]string{"grove", "keysmith", "warden", "ledger", "chronicle"})
+	// grove, ledger, chronicle, vault and trove are optional: forge skips a
+	// dependency that is not registered. When the grove extension is there
+	// it registers first, so its database and migration registry exist when
+	// Register looks for them. Ledger, chronicle and trove start before
+	// Tether and stop after it, so the meter's last window, the audit drain
+	// and the claim-check's last fetches reach them. Vault starts before
+	// Tether reads the per-tenant config from it.
+	e.SetDependencies([]string{"grove", "keysmith", "warden", "ledger", "chronicle", "vault", "trove"})
 
 	for _, opt := range opts {
 		opt(e)
@@ -166,6 +178,17 @@ func (e *Extension) Broker() *broker.Broker {
 	defer e.mu.RUnlock()
 
 	return e.broker
+}
+
+// TenantConfig returns the per-tenant config cache the broker reads limit
+// overrides from, for any part of the app that needs a tenant's config or
+// secrets: values are served from memory once read, and refreshed in the
+// background. nil before Start and when tenant_config is off.
+func (e *Extension) TenantConfig() *tenantcfg.Cache {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+
+	return e.tenantCfg.cacheOrNil()
 }
 
 // Services returns what the REST handlers run on, nil before Start.
@@ -269,7 +292,27 @@ func (e *Extension) Start(ctx context.Context) error {
 		return err
 	}
 
+	tcfg, err := e.newTenantConfig(slogger)
+	if err != nil {
+		return err
+	}
+
+	// The cache is closed if Start fails from here on; a running Start
+	// hands it to Stop.
+	started := false
+
+	defer func() {
+		if !started {
+			tcfg.stop()
+		}
+	}()
+
 	ks, wd, err := e.engines()
+	if err != nil {
+		return err
+	}
+
+	claims, err := e.newClaims(ctx)
 	if err != nil {
 		return err
 	}
@@ -279,7 +322,7 @@ func (e *Extension) Start(ctx context.Context) error {
 		return err
 	}
 
-	tenants := service.NewTenants(st, append(e.placementTenantOptions(), prod.tenantsOption())...)
+	tenants := service.NewTenants(st, append(e.placementTenantOptions(), prod.tenantsOption(), tcfg.tenantsOption())...)
 	prod.bindTenants(tenants)
 	authn := auth.NewKeysmith(ks, tenants, st)
 
@@ -319,6 +362,10 @@ func (e *Extension) Start(ctx context.Context) error {
 	}
 	prod.brokerDeps(&deps)
 	e.placementDeps(ctx, st, &deps)
+
+	if deps.Cluster != nil {
+		deps.Cluster.Claims = claims
+	}
 
 	b, err := broker.New(e.config.Broker, deps)
 	if err != nil {
@@ -429,11 +476,15 @@ func (e *Extension) Start(ctx context.Context) error {
 	// Ruling R13: the meter starts only once the broker runs, and this
 	// broker run gets exactly one.
 	prod.run(e.config, b)
+	tcfg.run(e.config.TenantConfig, tenants, b)
+
+	started = true
 
 	sweeper := e.startSweeper(b, st, tenants, slogger)
 
 	e.mu.Lock()
 	e.broker, e.services, e.active, e.started, e.cell, e.product = b, services, st, true, cl, prod
+	e.tenantCfg = tcfg
 	e.sweeper, e.router = sweeper, router
 	e.mu.Unlock()
 
@@ -645,8 +696,8 @@ func (e *Extension) Stop(ctx context.Context) error {
 	e.unbind()
 
 	e.mu.Lock()
-	b, cl, prod, sweeper, router := e.broker, e.cell, e.product, e.sweeper, e.router
-	e.started, e.cell, e.product, e.sweeper, e.router = false, nil, nil, nil, nil
+	b, cl, prod, tcfg, sweeper, router := e.broker, e.cell, e.product, e.tenantCfg, e.sweeper, e.router
+	e.started, e.cell, e.product, e.tenantCfg, e.sweeper, e.router = false, nil, nil, nil, nil, nil
 	e.mu.Unlock()
 
 	e.MarkStopped()
@@ -660,10 +711,13 @@ func (e *Extension) Stop(ctx context.Context) error {
 	}
 
 	// Ruling R17: the entitlement loop and its background refreshes end
-	// before the broker and ledger stop.
+	// before the broker and ledger stop. So does the per-tenant config's
+	// refresh, before the broker and vault stop.
 	if prod != nil {
 		prod.stopChecks()
 	}
+
+	tcfg.stop()
 
 	if b == nil {
 		cl.close()

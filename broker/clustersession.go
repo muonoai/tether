@@ -1050,7 +1050,10 @@ func sharedResend(tenantID string, id uint16, or cluster.OutRecord, msgs map[uin
 }
 
 // fetchLogs reads the log messages seqs of tenantID in one replay, with its
-// own deadline; one the log no longer has is missing from the result.
+// own deadline; one the log no longer has is missing from the result. A
+// claim-checked one comes with its payload, fetched (resolveClaims): a fetch
+// that fails fails the read, and with it the CONNECT, which the client
+// tries again.
 func (b *Broker) fetchLogs(tenantID string, seqs, pinned []uint64) (map[uint64]cluster.LogMessage, error) {
 	if len(seqs) == 0 && len(pinned) == 0 {
 		return nil, nil //nolint:nilnil // nothing asked, nothing read
@@ -1083,6 +1086,10 @@ func (b *Broker) fetchLogs(tenantID string, seqs, pinned []uint64) (map[uint64]c
 	}
 
 	if len(seqs) == 0 {
+		if err := b.cluster.resolveClaims(ctx, tenantID, got); err != nil {
+			return nil, err
+		}
+
 		return got, nil
 	}
 
@@ -1121,6 +1128,10 @@ func (b *Broker) fetchLogs(tenantID string, seqs, pinned []uint64) (map[uint64]c
 		if err != nil {
 			return nil, fmt.Errorf("tether/broker: read the log messages of the deliveries in flight: %w", err)
 		}
+	}
+
+	if err := b.cluster.resolveClaims(ctx, tenantID, got); err != nil {
+		return nil, err
 	}
 
 	return got, nil

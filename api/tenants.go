@@ -12,6 +12,7 @@ import (
 	"github.com/muonoai/tether/id"
 	"github.com/muonoai/tether/service"
 	"github.com/muonoai/tether/tenant"
+	"github.com/muonoai/tether/tenantcfg"
 )
 
 // createTenantRequest is the body of POST /v1/tenants.
@@ -56,6 +57,14 @@ func (a *API) registerTenants(r forge.Router) error {
 			forge.WithSummary("Update a tenant's name, enabled flag, limits or hostname")),
 		g.DELETE("/:tenantId", a.deleteTenant, forge.WithName("deleteTenant"),
 			forge.WithSummary("Delete a tenant that has no devices")),
+		g.GET("/:tenantId/limits", a.getLimits, forge.WithName("getTenantLimits"),
+			forge.WithSummary("Get a tenant's stored limits, its overrides and the effective limits")),
+		g.PUT("/:tenantId/limits/override", audited(a, limitsOverrideSet, a.setLimitsOverride),
+			forge.WithName("setTenantLimitsOverride"),
+			forge.WithSummary("Set a tenant's limit overrides in its per-tenant config")),
+		g.DELETE("/:tenantId/limits/override", audited(a, limitsOverrideDeleted, a.deleteLimitsOverride),
+			forge.WithName("deleteTenantLimitsOverride"),
+			forge.WithSummary("Remove a tenant's own limit overrides")),
 	)
 }
 
@@ -142,8 +151,10 @@ func (a *API) updateTenant(c forge.Context, req *updateTenantRequest) (*tenant.T
 
 	// Live connections keep the tenant they connected with until told:
 	// this gives them the new limits, or disconnects them when it is
-	// disabled. It is harmless while the broker is stopped.
-	a.Broker.UpdateTenant(updated)
+	// disabled. It is harmless while the broker is stopped. The snapshot
+	// carries the per-tenant config's limit overrides, so it does not undo
+	// them; the response is the tenant as stored.
+	a.Broker.UpdateTenant(a.Tenants.Effective(c.Context(), updated))
 
 	return updated, nil
 }
@@ -265,4 +276,90 @@ func parseDevicePath(rawTenant, rawDevice string) (tid id.TenantID, did id.Devic
 	}
 
 	return tid, did, nil
+}
+
+// limitsOverrideRequest is PUT /v1/tenants/:tenantId/limits/override: the
+// tenant's limit overrides, each field a value to enforce in place of the
+// stored one, or absent to keep it. The fields are tenantcfg.LimitsOverride's,
+// spelt out: forge's binder does not fill an embedded struct.
+type limitsOverrideRequest struct {
+	TenantID          string              `path:"tenantId"`
+	MaxConnections    *int                `json:"max_connections,omitempty"`
+	MessagesPerSecond *float64            `json:"messages_per_second,omitempty"`
+	Burst             *int                `json:"burst,omitempty"`
+	MaxSessionExpiry  *tenantcfg.Duration `json:"max_session_expiry,omitempty"`
+	MaxSessions       *int                `json:"max_sessions,omitempty"`
+}
+
+// override is the request's overrides.
+func (r *limitsOverrideRequest) override() tenantcfg.LimitsOverride {
+	return tenantcfg.LimitsOverride{
+		MaxConnections: r.MaxConnections, MessagesPerSecond: r.MessagesPerSecond, Burst: r.Burst,
+		MaxSessionExpiry: r.MaxSessionExpiry, MaxSessions: r.MaxSessions,
+	}
+}
+
+// getLimits returns the tenant's stored limits, its overrides from the
+// per-tenant config and the effective limits.
+func (a *API) getLimits(c forge.Context, req *tenantPath) (*service.TenantLimits, error) {
+	tn, err := a.tenant(c, req.TenantID)
+	if err != nil {
+		return nil, err
+	}
+
+	out, err := a.Tenants.Limits(c.Context(), tn.ID)
+	if err != nil {
+		return nil, a.fail("get tenant limits", err)
+	}
+
+	return out, nil
+}
+
+// setLimitsOverride stores the overrides and sends the tenant to the broker
+// with them, so live connections take them at once, on every node of a cell.
+func (a *API) setLimitsOverride(c forge.Context, req *limitsOverrideRequest) (*service.TenantLimits, error) {
+	tn, err := a.tenant(c, req.TenantID)
+	if err != nil {
+		return nil, err
+	}
+
+	o := req.override()
+
+	stored, err := a.Tenants.SetLimitsOverride(c.Context(), tn.ID, o)
+	if err != nil {
+		return nil, a.fail("set tenant limits override", err)
+	}
+
+	snap := a.Tenants.Effective(c.Context(), stored)
+	a.Broker.UpdateTenant(snap)
+
+	return &service.TenantLimits{Override: o, Stored: stored.Limits, Effective: snap.Limits}, nil
+}
+
+// deleteLimitsOverride removes the tenant's own overrides and sends the
+// tenant to the broker without them.
+func (a *API) deleteLimitsOverride(c forge.Context, req *tenantPath) (*empty, error) {
+	tn, err := a.tenant(c, req.TenantID)
+	if err != nil {
+		return nil, err
+	}
+
+	stored, err := a.Tenants.DeleteLimitsOverride(c.Context(), tn.ID)
+	if err != nil {
+		return nil, a.fail("delete tenant limits override", err)
+	}
+
+	a.Broker.UpdateTenant(a.Tenants.Effective(c.Context(), stored))
+
+	return written(c.NoContent(http.StatusNoContent))
+}
+
+// limitsOverrideSet describes PUT /v1/tenants/:tenantId/limits/override.
+func limitsOverrideSet(req *limitsOverrideRequest) audit.Event {
+	return audit.TenantLimitsOverride(req.TenantID, false)
+}
+
+// limitsOverrideDeleted describes DELETE /v1/tenants/:tenantId/limits/override.
+func limitsOverrideDeleted(req *tenantPath) audit.Event {
+	return audit.TenantLimitsOverride(req.TenantID, true)
 }

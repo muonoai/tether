@@ -21,6 +21,7 @@ func TestSentinelsAreDistinctAndWrappable(t *testing.T) {
 		tether.ErrInvalidInput,
 		tether.ErrTenantDisabled,
 		tether.ErrNotAuthorized,
+		tether.ErrNotConfigured,
 	}
 
 	for i, a := range all {

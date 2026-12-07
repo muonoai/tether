@@ -1,0 +1,29 @@
+# tether/tenantcfg
+
+Import: github.com/muonoai/tether/tenantcfg
+
+Per-tenant settings and secrets kept outside the tenant record, behind interfaces, so no package here knows vault. The extension adapts vault to `Store` (extension/vault.go). The broker never reads a `Source`: the `Cache` sits in front, read at CONNECT through `service.Tenants.ResolveTenant` and refreshed in the background, never per PUBLISH.
+
+## Types
+
+- `Tenant{ID, AppID, ExternalID string}`: the Tether ID plus the host pair. `TenantOf(*tenant.Tenant)`. `Validate()` refuses an empty ID or ExternalID: a store that keeps app-wide values beside per-tenant ones reads an empty tenant as the app. The Cache and the vault adapter check it on every call (`tether.ErrInvalidInput`).
+- `Source`: `Config(ctx, t, key) ([]byte, error)` returns the JSON value, the tenant's own or else the app-wide one; `Secret(ctx, t, name) ([]byte, error)` returns the tenant's own secret, with no app-wide fallback. Unset wraps `tether.ErrNotFound`; any other error is an outage.
+- `Store`: Source plus `SetConfig(ctx, t, key, value []byte)` (a JSON object, the tenant's own value), `DeleteConfig`, `SetSecret`, `DeleteSecret`. Deleting what is not there is not an error.
+- `KeyLimits = "tether.limits"`. Keys and secret names start with `tether.`; a feature picks its own (claim-check might use `tether.claimcheck` and `tether.claimcheck.<name>`).
+- `LimitsOverride{MaxConnections *int; MessagesPerSecond *float64; Burst *int; MaxSessionExpiry *Duration; MaxSessions *int}`, json snake_case like `tenant.Limits`. A nil field keeps the stored value, a set one wins over it, zero included (zero means what it means in `tenant.Limits`: broker default or unlimited), so an override can lift a stored cap. `Apply(tenant.Limits) tenant.Limits`, `IsZero()`, `Validate()` (each field on its own: negative, or `max_session_expiry` above zero and under 1 s), `DecodeLimits([]byte)` (unknown fields refused, then Validate).
+- `Duration`: a `time.Duration` written as a Go duration string ("24h") in JSON; a JSON number reads as nanoseconds, the way `tenant.Limits` writes it.
+- `Config{Enabled bool; CacheTTL, RetryAfter, Timeout, RefreshInterval time.Duration}`, yaml/json `enabled`, `cache_ttl`, `retry_after`, `timeout`, `refresh_interval`. `DefaultConfig()`: off, 30 s, 5 s, 2 s, 30 s. `Validate()`: no negative duration, `Timeout` under `MaxTimeout` (10 s, the broker's CONNECT bound). A zero duration gets the default (NewCache and the extension's `WithTenantConfig` fill them).
+
+## Cache
+
+`NewCache(src Source, cfg Config, opts ...CacheOption) *Cache`. Options: `WithLogger(*slog.Logger)`, `WithOnChange(func(Tenant, Kind, name string))`, `WithValidator(key, func([]byte) error)` (KeyLimits always has `DecodeLimits`). `Kind` is `KindConfig` or `KindSecret`.
+
+- `Config(ctx, t, key)`, `Secret(ctx, t, name)`: copies, or an error wrapping `tether.ErrNotFound`. `Limits(ctx, t)`: the decoded override, the zero one when unset.
+- Entries are keyed by (Tether ID, kind, name). A value is read once and served from memory. Older than CacheTTL: the held answer is served at once and one read runs in the background. Never read, or marked by `Evict`: the caller waits for the read (Timeout at most), and concurrent callers share it (a reconnect storm makes one read per value). A failed read keeps the held answer (an evicted value then serves it), is logged at Warn once per outage (Debug after, Info on recovery) and is not retried before RetryAfter; with no answer held, every caller gets the failure until then. A value its validator refuses counts as a failed read, so a bad edit in vault never replaces the last good value.
+- `Fresh(ctx, t, kind, name)` and `FreshLimits(ctx, t)`: read now under ctx and Timeout, keep the answer, never call OnChange (the caller acts on the value itself). A failed read changes nothing.
+- `Evict(tenantID)`: marks the tenant's values stale and forgets a remembered failure; the answers stay so the next read can tell a change. `service.Tenants` calls it on every eviction of its own (Update, Delete, Evict, so a cell's tenant.updated too).
+- OnChange runs after a read (background or waiting, not Fresh) finds an answer different from the held one: a value changed, added or removed. On the read's goroutine, after the lock; keep it short.
+- `Refresh(live []string)`: starts a background read of every due value of the live tenants, and drops entries of other tenants no caller read for ten CacheTTLs. The extension calls it every RefreshInterval with `Broker.LiveTenants`.
+- `Close()`: cancels reads in flight; a waiting caller gets an error.
+
+Tests: `cache_test.go` (reading, memory, one read for 50 cold callers, outage and RetryAfter, an evicted value during an outage, invalid values refused, Evict and OnChange, Fresh, Refresh and pruning, tenant isolation including the app-wide fallback for config but not secrets, Close), `tenantcfg_test.go` (Apply, Validate, DecodeLimits, Duration, Config).

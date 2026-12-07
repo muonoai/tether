@@ -128,6 +128,14 @@ func (h *hook) OnConnectAuthenticate(cl *mqtt.Client, pk packets.Packet) bool {
 	tenantID := ident.Tenant.ID.String()
 	log = log.With(slog.String("tenant", tenantID))
 
+	// A tenant placed on other nodes of the cell (clusterpin.go): a 5.0
+	// client is sent there before anything is loaded for it here.
+	if h.b.cluster != nil {
+		if ref := h.b.placeConnect(cl, tenantID, log); ref != "" {
+			return h.redirectToNode(cl, log, ref)
+		}
+	}
+
 	if !h.entitled(ctx, cl, tenantID, log) {
 		return false
 	}
@@ -149,6 +157,7 @@ func (h *hook) OnConnectAuthenticate(cl *mqtt.Client, pk packets.Packet) bool {
 
 	if h.b.cluster != nil {
 		st.pipe = newPubPipe(h.b, h.server, cl, st)
+		h.b.cluster.noteTenant(ident.Tenant)
 	}
 
 	if !h.b.state.addUnlessDeleting(st, namespacedID(tenantID, cl.ID)) {
@@ -232,7 +241,7 @@ func (h *hook) authorize(ctx context.Context, cl *mqtt.Client, pk packets.Packet
 	// A tenant lives in one cell, and its clients go there: nothing else
 	// about it is looked at here, its grants included.
 	if home, away := h.b.elsewhere(ident.Tenant); away {
-		return nil, nil, h.redirect(ctx, cl, log, home)
+		return nil, nil, h.redirectToCell(ctx, cl, log, home)
 	}
 
 	if !ident.ExpiresAt.IsZero() && !time.Now().Before(ident.ExpiresAt) {
@@ -528,6 +537,7 @@ func (h *hook) OnSessionEstablish(cl *mqtt.Client, _ packets.Packet) {
 	}
 
 	h.capSessionExpiry(cl, st)
+	h.capKeepAlive(cl)
 
 	// bind also abandons the pipe of a connection this one takes over
 	// (clientState.closePipe), before mochi clones its inflight map. That
@@ -670,6 +680,23 @@ func (h *hook) OnPacketRead(cl *mqtt.Client, pk packets.Packet) (packets.Packet,
 	return pk, nil
 }
 
+// capKeepAlive lowers a 5.0 client's keep alive to MaxKeepAlive when it
+// asked for more or for none. Mochi then puts it on the CONNACK as Server
+// Keep Alive, which the client must use [MQTT-3.2.2-21], and its read loop
+// times the connection out at one and a half times it from the first read
+// after the CONNACK. A 3.1.1 client can't be told, so it keeps its own.
+func (h *hook) capKeepAlive(cl *mqtt.Client) {
+	limit := h.b.cfg.keepAliveCap()
+	if limit == 0 || cl.Properties.ProtocolVersion < 5 {
+		return
+	}
+
+	if ka := cl.State.Keepalive; ka == 0 || ka > limit {
+		cl.State.Keepalive = limit
+		cl.State.ServerKeepalive = true
+	}
+}
+
 // reject closes the connection over a bad PUBLISH. A 5.0 client gets a
 // DISCONNECT with the reason first.
 func (h *hook) reject(cl *mqtt.Client, pk packets.Packet, code packets.Code) (packets.Packet, error) {
@@ -697,7 +724,7 @@ func (h *hook) reject(cl *mqtt.Client, pk packets.Packet, code packets.Code) (pa
 func (h *hook) OnPacketEncode(cl *mqtt.Client, pk packets.Packet) packets.Packet {
 	switch pk.FixedHeader.Type {
 	case packets.Connack:
-		refused, ok := h.b.state.takeRefusal(cl)
+		rf, ok := h.b.state.takeRefusal(cl)
 		if !ok {
 			// A cell node may have lowered its Maximum Packet Size to fit
 			// NATS (fitPacketSize), and mochi v2.7.9 never advertises the
@@ -761,11 +788,11 @@ func (h *hook) OnPacketEncode(cl *mqtt.Client, pk packets.Packet) packets.Packet
 		}
 
 		if cl.Properties.ProtocolVersion < 5 {
-			pk.ReasonCode = v3ConnackCode(refused.code)
+			pk.ReasonCode = v3ConnackCode(rf.code)
 		} else {
-			pk.ReasonCode = refused.code.Code
-			pk.Properties.ReasonString = refused.code.Reason
-			pk.Properties.ServerReference = refused.ref
+			pk.ReasonCode = rf.code.Code
+			pk.Properties.ReasonString = rf.code.Reason
+			pk.Properties.ServerReference = rf.ref
 		}
 
 		return pk
@@ -833,8 +860,9 @@ func (h *hook) OnPacketEncode(cl *mqtt.Client, pk packets.Packet) packets.Packet
 			return unsendable(pk)
 		}
 
-		// A tenant moved to another cell: the client learns where
-		// (disconnectMoved).
+		// A tenant moved to another cell (disconnectMoved), or a client moved
+		// to the node its tenant is pinned to (clusterpin.go): the client
+		// learns where.
 		if pk.ReasonCode == packets.ErrServerMoved.Code || pk.ReasonCode == packets.ErrUseAnotherServer.Code {
 			if st := h.b.state.get(cl); st != nil {
 				if ref := st.serverRef.Load(); ref != nil {

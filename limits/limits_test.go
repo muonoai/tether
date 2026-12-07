@@ -241,3 +241,19 @@ func TestShareClamped(t *testing.T) {
 	l.SetShare("d", 0.4)
 	assert.InDelta(t, 0.4, l.Share("d"), 1e-9)
 }
+
+func TestBurst(t *testing.T) {
+	for _, c := range []struct {
+		l    tenant.Limits
+		want int
+	}{
+		{tenant.Limits{}, 0},
+		{tenant.Limits{Burst: 9}, 0},
+		{tenant.Limits{MessagesPerSecond: 10}, 10},
+		{tenant.Limits{MessagesPerSecond: 2.5}, 3},
+		{tenant.Limits{MessagesPerSecond: 0.2}, 1},
+		{tenant.Limits{MessagesPerSecond: 10, Burst: 4}, 4},
+	} {
+		assert.Equal(t, c.want, Burst(c.l), "%+v", c.l)
+	}
+}

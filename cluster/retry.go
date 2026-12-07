@@ -34,15 +34,19 @@ const (
 // reports, or ctx ends, and returns fn's last error. Each attempt gets a
 // context bounded at retryAttempt, doubling to retryAttemptMax, and attempts
 // are retryGap apart. A call whose context is also the lifetime of what it
-// starts (a KV watch) uses ctx itself and ignores the attempt's; nats.go
-// bounds its consumer create on its own.
+// starts (a KV watch) uses ctx itself and ignores the attempt's.
 //
 // It is what a node uses for every one-shot JetStream request it makes while
 // it starts: Provision's creates and reads, the first heartbeat and the
 // members watch (Members.Start), the control bus consumer (Control.Start)
 // and the owned-sessions watch (Sessions.WatchOwned). A node started while
 // NATS is slow or a stream elects a leader then starts once it answers,
-// instead of failing on the first request nobody answered. Any other error
+// instead of failing on the first request nobody answered. The log's reads
+// that a CONNECT waits on go through it too: opening the log stream, its
+// info, a reader's or replay's consumer create, and a tenant's last message.
+// A CONNECT that comes while the log elects a leader then gets its CONNACK
+// once the new leader answers, instead of waiting out the whole opTimeout
+// on a request the old one dropped. Any other error
 // (a missing stream or bucket, a config JetStream refuses, any other API
 // error) ends it at once. A request NATS permissions deny gets no answer at
 // all, so it is retried until ctx ends.

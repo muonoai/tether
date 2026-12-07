@@ -45,7 +45,8 @@ func dialRet(t *testing.T, addr, clientID, user string) *retClient {
 
 	msgs := make(chan retMsg, 1024)
 	c := paho.NewClient(paho.ClientConfig{
-		Conn: conn,
+		Conn:          conn,
+		PacketTimeout: waitTimeout, // as in dial5
 		OnPublishReceived: []func(paho.PublishReceived) (bool, error){
 			func(pr paho.PublishReceived) (bool, error) {
 				m := retMsg{Topic: pr.Packet.Topic, Payload: string(pr.Packet.Payload), Retain: pr.Packet.Retain}

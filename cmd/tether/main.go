@@ -1,7 +1,9 @@
 // Command tether runs the Tether MQTT broker as a standalone server: a Forge
 // app with grove (SQLite or PostgreSQL), keysmith, warden, the Tether
 // extension and the Forge dashboard, plus ledger when metering or
-// entitlements are on and chronicle when audit is on.
+// entitlements are on, chronicle when audit is on, vault when per-tenant
+// config is on, and a trove store (S3 or local disk) for large payloads when
+// the claim-check is on.
 package main
 
 import (
@@ -23,6 +25,7 @@ import (
 	"github.com/xraph/grove"
 	keysmithext "github.com/xraph/keysmith/extension"
 	ledgerext "github.com/xraph/ledger/extension"
+	"github.com/xraph/trove"
 	"github.com/xraph/vessel"
 	wardenext "github.com/xraph/warden/extension"
 
@@ -77,6 +80,10 @@ type serverConfig struct {
 
 	// Database picks SQLite (the default) or PostgreSQL for the same data.
 	Database databaseConfig `yaml:"database"`
+
+	// ClaimStore is where the claim-check keeps large payloads, when
+	// tether.claim_check is on.
+	ClaimStore claimStoreConfig `yaml:"claim_store"`
 }
 
 // defaultConfig is the config of a process started with no config file: HTTP
@@ -152,13 +159,16 @@ func applyCluster(cfg *config, flagNodeID, envNodeID string) error {
 }
 
 // newApp builds the Forge app: a grove database (SQLite or PostgreSQL) in the container,
-// keysmith and warden with their own REST routes off, ledger and chronicle
-// when the config needs them (productExtensions), Tether, and the dashboard.
+// keysmith and warden with their own REST routes off, ledger, chronicle and
+// vault when the config needs them (productExtensions), Tether, and the
+// dashboard.
 // It does not start it.
 //
 // The admin API is guarded by the bearer token. With an empty token it needs
-// insecure, and then the dashboard intents are open too. The returned func
-// closes the database and must run after the app has stopped.
+// insecure, and then the dashboard intents are open too. With the claim-check
+// on it opens the claim store and hands it to the extension. The returned func
+// closes the database and the claim store and must run after the app has
+// stopped.
 func newApp(cfg config, token string, insecure bool, appOpts ...forge.AppOption) (forge.App, func(), error) {
 	if token == "" && !insecure {
 		return nil, nil, errNoAdminToken
@@ -166,6 +176,15 @@ func newApp(cfg config, token string, insecure bool, appOpts ...forge.AppOption)
 
 	if err := cfg.Server.validateDatabase(); err != nil {
 		return nil, nil, err
+	}
+
+	claimDSN, err := cfg.claimStore()
+	if err != nil {
+		return nil, nil, err
+	}
+
+	if claimDSN != nil {
+		cfg.Tether.ClaimCheck.Bucket = claimBucket(claimDSN, cfg.Tether.ClaimCheck.Bucket)
 	}
 
 	dirs := []string{cfg.Tether.Broker.DataDir, natsDir(cfg)}
@@ -181,8 +200,8 @@ func newApp(cfg config, token string, insecure bool, appOpts ...forge.AppOption)
 			continue
 		}
 
-		if err := os.MkdirAll(dir, 0o750); err != nil {
-			return nil, nil, fmt.Errorf("tether: create data dir: %w", err)
+		if merr := os.MkdirAll(dir, 0o750); merr != nil {
+			return nil, nil, fmt.Errorf("tether: create data dir: %w", merr)
 		}
 	}
 
@@ -191,21 +210,39 @@ func newApp(cfg config, token string, insecure bool, appOpts ...forge.AppOption)
 		return nil, nil, err
 	}
 
+	var claims *trove.Trove
+
+	if claimDSN != nil {
+		if claims, err = openClaimStore(context.Background(), cfg.Server.ClaimStore.dsn(), claimDSN); err != nil {
+			_ = db.Close()
+
+			return nil, nil, err
+		}
+	}
+
+	closeAll := func() {
+		if claims != nil {
+			_ = claims.Close(context.Background())
+		}
+
+		_ = db.Close()
+	}
+
 	app := forge.New(append([]forge.AppOption{
 		forge.WithAppName("tether"),
 		forge.WithAppVersion(tether.Version),
 		forge.WithHTTPAddress(cfg.Server.HTTPAddress),
-		// Environment variables are for the admin token, the node ID and
-		// the database DSN only (run reads them): the config file is the
-		// one place everything else is set.
+		// Environment variables are for the admin token, the node ID, the
+		// database DSN and the claim store's DSN and key only (run reads
+		// them): the config file is the one place everything else is set.
 		forge.WithEnableEnvConfig(false),
 		forge.WithEnableAppScopedConfig(false),
 	}, appOpts...)...)
 
-	if err := vessel.Provide(app.Container(), func() (*grove.DB, error) { return db, nil }); err != nil {
-		_ = db.Close()
+	if perr := vessel.Provide(app.Container(), func() (*grove.DB, error) { return db, nil }); perr != nil {
+		closeAll()
 
-		return nil, nil, fmt.Errorf("tether: register database: %w", err)
+		return nil, nil, fmt.Errorf("tether: register database: %w", perr)
 	}
 
 	extOpts := []extension.Option{extension.WithConfig(cfg.Tether)}
@@ -220,30 +257,44 @@ func newApp(cfg config, token string, insecure bool, appOpts ...forge.AppOption)
 		extOpts = append(extOpts, extension.WithInsecureDashboard())
 	}
 
+	if claims != nil {
+		extOpts = append(extOpts, extension.WithTrove(claims))
+	}
+
 	ext := extension.New(extOpts...)
 
-	exts := make([]forge.Extension, 0, 6)
+	products, err := productExtensions(cfg.Tether, db, insecure)
+	if err != nil {
+		closeAll()
+
+		return nil, nil, err
+	}
+
+	exts := make([]forge.Extension, 0, 7)
 	exts = append(exts, ext.Keysmith(keysmithext.WithDisableRoutes()), ext.Warden(wardenext.WithDisableRoutes()))
-	exts = append(exts, productExtensions(cfg.Tether)...)
+	exts = append(exts, products...)
 	exts = append(exts, ext, dashboard.NewExtension())
 
 	for _, x := range exts {
 		if err := app.RegisterExtension(x); err != nil {
-			_ = db.Close()
+			closeAll()
 
 			return nil, nil, fmt.Errorf("tether: register %s: %w", x.Name(), err)
 		}
 	}
 
-	return app, func() { _ = db.Close() }, nil
+	return app, closeAll, nil
 }
 
 // productExtensions returns ledger's extension when metering or entitlements
-// are on, and chronicle's when audit is on, both with their REST routes off.
-// Each finds the binary's grove database in the container, so it keeps its
-// tables next to Tether's, on SQLite or PostgreSQL alike. A part that is off
-// gets nothing: a ledger or chronicle in the app never turns a part on.
-func productExtensions(cfg extension.Config) []forge.Extension {
+// are on, chronicle's when audit is on, and vault's when tenant_config is on,
+// all with their REST routes off. Ledger and chronicle find the binary's
+// grove database in the container, and vault gets a store on db (newVault),
+// so each keeps its tables next to Tether's, on SQLite or PostgreSQL alike.
+// Vault's dashboard pages go in only with insecure (--insecure-admin). A
+// part that is off gets nothing: a ledger, chronicle or vault in the app
+// never turns a part on.
+func productExtensions(cfg extension.Config, db *grove.DB, insecure bool) ([]forge.Extension, error) {
 	var out []forge.Extension
 
 	if cfg.Metering.Enabled || cfg.Entitlements.Enabled {
@@ -254,7 +305,16 @@ func productExtensions(cfg extension.Config) []forge.Extension {
 		out = append(out, chronicleext.New(chronicleext.WithDisableRoutes()))
 	}
 
-	return out
+	if cfg.TenantConfig.Enabled {
+		v, err := newVault(db, insecure)
+		if err != nil {
+			return nil, err
+		}
+
+		out = append(out, v)
+	}
+
+	return out, nil
 }
 
 // natsDir is the embedded NATS store directory to create, "" when the node
@@ -320,6 +380,10 @@ func run(args []string, getenv func(string) string, stdout, stderr io.Writer) er
 
 	if derr := applyDatabase(&cfg, getenv(databaseDSNEnv)); derr != nil {
 		return derr
+	}
+
+	if cerr := applyClaims(&cfg, getenv(claimStoreDSNEnv), getenv(claimKeyEnv)); cerr != nil {
+		return cerr
 	}
 
 	app, closeDB, err := newApp(cfg, token, *insecure, configSource(path)...)

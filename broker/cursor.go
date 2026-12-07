@@ -202,27 +202,44 @@ func (s *session) pinLocked(c uint64) bool {
 // to be sent again, then the usual replay, which waits for the client's
 // window and goes live again when it has caught up. The pin clears.
 func (b *Broker) repin(s *session) {
-	n := b.cluster
 	tt := s.tt
 
 	tt.mu.Lock()
+	cl, ok := b.repinLocked(s)
+	tt.mu.Unlock()
 
-	if _, ok := tt.sessions[s]; !ok {
-		tt.mu.Unlock()
-
+	if !ok {
 		return
 	}
 
-	cl := n.client(s)
+	b.cluster.repins.Add(1)
+	b.cluster.log.Info("tether: session missed a message, replaying it from its cursor", slog.String("client", s.nsID))
+
+	b.startReplay(s, cl)
+}
+
+// repinLocked is the part of repin under the tenant's lock, which the caller
+// holds: s leaves mochi's index and is set to replay from its pin. ok is
+// false when there is nothing to do (s ended, is not live, or not pinned);
+// otherwise the caller starts the replay for cl (startReplay) once the
+// tenant's lock is released.
+func (b *Broker) repinLocked(s *session) (cl *mqtt.Client, ok bool) {
+	n := b.cluster
+	tt := s.tt
+
+	if _, ok := tt.sessions[s]; !ok {
+		return nil, false
+	}
+
+	cl = n.client(s)
 
 	s.mu.Lock()
 	s.repinning = false
 
 	if s.mode != modeLive || !s.pinned {
 		s.mu.Unlock()
-		tt.mu.Unlock()
 
-		return
+		return nil, false
 	}
 
 	s.mode = modeReplay
@@ -259,12 +276,7 @@ func (b *Broker) repin(s *session) {
 		}
 	}
 
-	tt.mu.Unlock()
-
-	n.repins.Add(1)
-	n.log.Info("tether: session missed a message, replaying it from its cursor", slog.String("client", s.nsID))
-
-	b.startReplay(s, cl)
+	return cl, true
 }
 
 // orderResend makes mochi resend cl's inflight messages in log order at the
@@ -396,6 +408,13 @@ func (b *Broker) deliverLog(tenantID string, m cluster.LogMessage) error {
 
 	if hook := n.beforeInject; hook != nil {
 		hook(m.Seq)
+	}
+
+	if !m.Claim.IsZero() {
+		deliver, err := n.claimLive(tt, &m)
+		if !deliver {
+			return err
+		}
 	}
 
 	origin := ""
@@ -1003,6 +1022,23 @@ func (b *Broker) deliverDirect(s *session, cl *mqtt.Client, m cluster.LogMessage
 	sub, ids, ok := s.match(cl, m.Topic)
 	if !ok {
 		return pk, false, nil
+	}
+
+	if !m.Claim.IsZero() {
+		// Fetched only for a session it matches. A failure ends this
+		// replay call before the position passes the message, and the
+		// replay tries again from there (runReplay).
+		err := n.resolveClaim(context.Background(), &m)
+
+		switch {
+		case errors.Is(err, errClaimForeign):
+			n.log.Warn("tether: log message dropped, its claim names another tenant", slog.String("tenant", m.Tenant),
+				slog.Uint64("seq", m.Seq), slog.Any("error", err))
+
+			return pk, false, nil
+		case err != nil:
+			return pk, false, err
+		}
 	}
 
 	origin := ""

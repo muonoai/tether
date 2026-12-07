@@ -405,7 +405,7 @@ func TestReleaseAndImport(t *testing.T) {
 	rel, err := tc.east.ReleaseTenant(ctx, moved)
 	require.NoError(t, err)
 	assert.Equal(t, 2, rel.Sessions)
-	assert.Equal(t, []RetainedMessage{
+	assert.Equal(t, []ReleasedRetained{
 		{Topic: "$app/b", Payload: []byte("2")},
 		{Topic: "state/a", Payload: []byte("1"), QoS: 1},
 		{Topic: "state/c", Payload: []byte("3")},
@@ -444,7 +444,7 @@ func TestReleaseAndImport(t *testing.T) {
 	require.NoError(t, err)
 	assert.Zero(t, n, "importing twice retains nothing new")
 
-	_, err = tc.west.ImportRetained(ctx, moved, []RetainedMessage{{Topic: "$SYS/x", Payload: []byte("1")}})
+	_, err = tc.west.ImportRetained(ctx, moved, []ReleasedRetained{{Topic: "$SYS/x", Payload: []byte("1")}})
 	require.Error(t, err)
 
 	// The tenant's clients start afresh in west.
@@ -463,7 +463,7 @@ func TestReleaseNeedsPlacement(t *testing.T) {
 	_, err = b.ReleaseTenant(t.Context(), nil)
 	require.ErrorIs(t, err, tether.ErrInvalidInput)
 
-	n, err := b.ImportRetained(t.Context(), tn, []RetainedMessage{{Topic: "a", Payload: []byte("1")}})
+	n, err := b.ImportRetained(t.Context(), tn, []ReleasedRetained{{Topic: "a", Payload: []byte("1")}})
 	require.NoError(t, err, "without placement every tenant lives here")
 	assert.Equal(t, 1, n)
 }

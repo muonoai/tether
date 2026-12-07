@@ -95,6 +95,14 @@ func (e *Extension) validateProduct() error {
 		return fmt.Errorf("tether: audit config: %w", err)
 	}
 
+	if err := e.config.TenantConfig.Validate(); err != nil {
+		return fmt.Errorf("tether: tenant_config: %w", err)
+	}
+
+	if err := e.config.ClaimCheck.Validate(e.config.Cluster.Enabled); err != nil {
+		return fmt.Errorf("tether: claim_check config: %w", err)
+	}
+
 	if err := e.config.Placement.Validate(e.clusterCell()); err != nil {
 		return fmt.Errorf("tether: placement config: %w", err)
 	}

@@ -12,6 +12,7 @@ import (
 	"github.com/muonoai/tether/id"
 	"github.com/muonoai/tether/store"
 	"github.com/muonoai/tether/tenant"
+	"github.com/muonoai/tether/tenantcfg"
 )
 
 // resolveTTL is how long ResolveTenant serves a tenant from memory.
@@ -66,6 +67,11 @@ type Tenants struct {
 	// onEvict, when set, hears every eviction (WithEvictHook).
 	onEvict func(id.TenantID)
 
+	// cfg and cfgStore are the per-tenant config (WithTenantConfig): cfg
+	// overlays its limit overrides on every tenant the broker gets, and
+	// cfgStore takes the writes. Both nil when it is off.
+	cfg      *tenantcfg.Cache
+	cfgStore tenantcfg.Store
 	// defaultCell is where Create places a tenant that names no cell
 	// (WithDefaultCell).
 	defaultCell string
@@ -88,6 +94,21 @@ type TenantsOption func(*Tenants)
 // released, on the caller's goroutine, and must be quick.
 func WithEvictHook(fn func(tenantID id.TenantID)) TenantsOption {
 	return func(t *Tenants) { t.onEvict = fn }
+}
+
+// WithTenantConfig overlays the per-tenant limit overrides cache holds on
+// every tenant ResolveTenant and Effective return, evicts the cache's values
+// of a tenant with the tenant itself, and writes overrides to cfgStore
+// (SetLimitsOverride, DeleteLimitsOverride). A nil cfgStore makes those
+// writes return tether.ErrNotConfigured; a nil cache turns it all off.
+func WithTenantConfig(cache *tenantcfg.Cache, cfgStore tenantcfg.Store) TenantsOption {
+	return func(t *Tenants) {
+		if cache == nil {
+			return
+		}
+
+		t.cfg, t.cfgStore = cache, cfgStore
+	}
 }
 
 // WithDefaultCell makes Create place a tenant that names no cell in cell,
@@ -321,6 +342,12 @@ func (s *Tenants) Delete(ctx context.Context, tenantID id.TenantID) error {
 // a 30 s cache. A tenant that does not exist wraps tether.ErrNotFound and is
 // not cached. A disabled tenant is returned as is: the caller checks Enabled.
 // The returned value is a copy the caller may modify.
+//
+// With WithTenantConfig its Limits are the effective ones: the stored limits
+// with the tenant's overrides on top, read from the config cache (memory,
+// once warm). This is what the broker gets at CONNECT and the HTTP publish
+// endpoint per request. A config the cache cannot read, and has never read,
+// leaves the stored limits; the cache logs the failure.
 func (s *Tenants) ResolveTenant(ctx context.Context, appID, externalID string) (*tenant.Tenant, error) {
 	k := externalKey{appID, externalID}
 
@@ -330,6 +357,7 @@ func (s *Tenants) ResolveTenant(ctx context.Context, appID, externalID string) (
 		s.mu.Unlock()
 
 		cp := e.tenant
+		s.overlay(ctx, &cp)
 
 		return &cp, nil
 	}
@@ -351,6 +379,7 @@ func (s *Tenants) ResolveTenant(ctx context.Context, appID, externalID string) (
 	s.mu.Unlock()
 
 	cp := *t
+	s.overlay(ctx, &cp)
 
 	return &cp, nil
 }
@@ -363,7 +392,8 @@ func (s *Tenants) Evict(tenantID id.TenantID) {
 	s.evict(tenantID)
 }
 
-// evict drops every cached entry for the tenant, then tells the evict hook.
+// evict drops every cached entry for the tenant, marks its per-tenant config
+// stale, then tells the evict hook.
 func (s *Tenants) evict(tenantID id.TenantID) {
 	s.mu.Lock()
 
@@ -376,6 +406,10 @@ func (s *Tenants) evict(tenantID id.TenantID) {
 	}
 
 	s.mu.Unlock()
+
+	if s.cfg != nil {
+		s.cfg.Evict(tenantID.String())
+	}
 
 	if s.onEvict != nil {
 		s.onEvict(tenantID)

@@ -240,6 +240,7 @@ func (b *Broker) applyTenant(snap *tenant.Tenant, async bool) {
 
 	if b.cluster != nil {
 		b.cluster.tenantApplied.Add(1)
+		b.cluster.noteTenant(snap)
 	}
 
 	srv := b.running()

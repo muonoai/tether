@@ -128,10 +128,10 @@ func (b *Broker) ServerReference(ctx context.Context, name string) string {
 	return b.serverReference(ctx, name)
 }
 
-// redirect refuses the CONNECT of a tenant that lives in cell home: 0x9C use
+// redirectToCell refuses the CONNECT of a tenant that lives in cell home: 0x9C use
 // another server with the cell's Server Reference on 5.0, server unavailable
 // on 3.1.1.
-func (h *hook) redirect(ctx context.Context, cl *mqtt.Client, log *slog.Logger, home string) bool {
+func (h *hook) redirectToCell(ctx context.Context, cl *mqtt.Client, log *slog.Logger, home string) bool {
 	ref := ""
 	if cl.Properties.ProtocolVersion == 5 {
 		ref = h.b.serverReference(ctx, home)

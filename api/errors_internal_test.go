@@ -30,6 +30,7 @@ func TestMapError(t *testing.T) {
 		{"conflict", tether.ErrConflict, http.StatusConflict, "conflict"},
 		{"conflict with a reason", fmt.Errorf("%w: tenant has devices", tether.ErrConflict), http.StatusConflict, "tenant has devices"},
 		{"conflict from a store", fmt.Errorf("tether/sqlite: create tenant: %w", tether.ErrConflict), http.StatusConflict, "conflict"},
+		{"not configured", fmt.Errorf("%w: per-tenant config is off", tether.ErrNotConfigured), http.StatusNotImplemented, "per-tenant config is off"},
 		{"invalid input", tether.ErrInvalidInput, http.StatusBadRequest, "invalid input"},
 		{"invalid input with a reason", fmt.Errorf("tether/broker: topic %q: %w: has a wildcard", "a/+", tether.ErrInvalidInput), http.StatusBadRequest, "has a wildcard"},
 		{"invalid input reason stops at a line break", fmt.Errorf("%w: first\nsecond is internal", tether.ErrInvalidInput), http.StatusBadRequest, "first"},

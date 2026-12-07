@@ -395,6 +395,10 @@ type pubPipe struct {
 	// inflight map (reserve) and whose commit has not been seen. abandoned
 	// is set by close; after it nothing is reserved or marked committed, so
 	// every reservation either belongs to a committed publish or is removed.
+	// wmu is held by ack from its last check of the pipe to the end of its
+	// write, so stopAcks can wait out a write already under way.
+	wmu sync.Mutex
+
 	mu        sync.Mutex
 	pending   int
 	held      map[uint16]struct{}
@@ -433,6 +437,13 @@ type pubItem struct {
 	// without sending: a retained publish the retained store cannot hold
 	// (cluster.Retained.Check).
 	refused error
+
+	// body is the payload of a claim-checked publish, whose msg carries no
+	// payload; claimAt is when msg.Claim's object was stored. The starter
+	// stores body before the first attempt, and again before an attempt
+	// more than claimRefresh after it (claim.go).
+	body    []byte
+	claimAt time.Time
 }
 
 func newPubPipe(b *Broker, srv *mqtt.Server, cl *mqtt.Client, st *clientState) *pubPipe {
@@ -573,6 +584,7 @@ func (p *pubPipe) admit() bool {
 
 		if p.cl.Properties.ProtocolVersion == 5 {
 			p.b.log.Info("tether: receive maximum exceeded", slog.String("client", p.cl.ID), slog.Int("outstanding", out), slog.Int("limit", limit))
+			p.stopAcks()
 			disconnect(p.srv, p.b.log, p.cl, p.cl.ID, packets.ErrReceiveMaximum)
 
 			return false
@@ -591,6 +603,34 @@ func (p *pubPipe) admit() bool {
 				return false
 			}
 		}
+	}
+}
+
+// stopAcks ends the pipe before the receive maximum's DISCONNECT, so that
+// no PUBACK or PUBREC follows it on the wire [MQTT-3.14.4-1]. The writer
+// writes acks as commits come back, so one for an earlier publish could
+// otherwise land right after the DISCONNECT. No ack is written once the
+// context is cancelled, and one already being written is waited out, for at
+// most disconnectWait: a client that isn't reading holds that write, and
+// disconnect gives up on it after as long. The publishes left unacked are
+// the client's to send again, as when any connection ends.
+func (p *pubPipe) stopAcks() {
+	p.cancel()
+
+	idle := make(chan struct{})
+
+	go func() {
+		p.wmu.Lock()
+		close(idle)
+		p.wmu.Unlock()
+	}()
+
+	timer := time.NewTimer(disconnectWait)
+	defer timer.Stop()
+
+	select {
+	case <-idle:
+	case <-timer.C:
 	}
 }
 
@@ -687,6 +727,19 @@ func (p *pubPipe) start(it *pubItem) {
 
 	ctx, cancel := context.WithTimeout(p.ctx, n.appendAttempt)
 	defer cancel()
+
+	if it.body != nil && (it.msg.Claim.IsZero() || n.now().Sub(it.claimAt) > claimRefresh) {
+		// The payload goes to the claim store before the entry that names
+		// it goes to the log. A failure is retried like a failed append.
+		c, at, err := n.storeClaim(ctx, claimLogPrefix, p.st.tenantID, it.body)
+		if err != nil {
+			it.err = err
+
+			return
+		}
+
+		it.msg.Claim, it.claimAt = c, at
+	}
 
 	it.pend, it.err = n.Log.AppendAsync(ctx, it.msg, it.msgID)
 }
@@ -796,7 +849,7 @@ var errTooLargeCode = packets.Code{Code: packets.ErrImplementationSpecificError.
 // reports whether the pipe goes on.
 func (p *pubPipe) refuseTooLarge(it *pubItem) bool {
 	p.b.log.Warn("tether: publish too large for the cell, refused", slog.String("client", p.cl.ID),
-		slog.Int("payload_bytes", len(it.msg.Payload)), slog.Any("error", it.err))
+		slog.Int("payload_bytes", payloadSize(&it.msg)), slog.Any("error", it.err))
 
 	if p.cl.Properties.ProtocolVersion < 5 {
 		p.cl.Stop(packets.ErrPacketTooLarge)
@@ -1148,6 +1201,9 @@ func (p *pubPipe) retain(it *pubItem) bool {
 func (p *pubPipe) ack(it *pubItem) bool {
 	defer p.done()
 
+	p.wmu.Lock()
+	defer p.wmu.Unlock()
+
 	if p.ctx.Err() != nil || p.cl.Closed() {
 		return false
 	}
@@ -1203,12 +1259,14 @@ func (b *Broker) commitPublish(cl *mqtt.Client, st *clientState, rel string, pk 
 		msgID = n.qos2MsgID(cl.ID, pk.PacketID, pk.FixedHeader.Dup, qos2Digest(rel, qos, pk.Payload))
 	}
 
+	payload := slices.Clone(pk.Payload)
+
 	it := &pubItem{
 		id: pk.PacketID, qos: qos, msgID: msgID,
 		msg: cluster.LogMessage{
 			Tenant:   st.tenantID,
 			Topic:    rel,
-			Payload:  slices.Clone(pk.Payload),
+			Payload:  payload,
 			QoS:      qos,
 			Retain:   pk.FixedHeader.Retain,
 			Props:    clusterProps(pk.Properties),
@@ -1218,14 +1276,22 @@ func (b *Broker) commitPublish(cl *mqtt.Client, st *clientState, rel string, pk 
 		started: make(chan struct{}),
 	}
 
+	if n.shouldClaim(st.tenantID, len(payload)) {
+		// Over the tenant's threshold: the payload goes to the claim store
+		// and the log entry names it (start).
+		it.body, it.msg.Payload = payload, nil
+	}
+
 	if pk.FixedHeader.Retain {
+		// A claim-checked message has no payload here, and its retained
+		// value carries a claim of its own (putRetained), so it fits.
 		if err := n.Retained.Check(it.msg); err != nil {
 			// The log could take it but the retained store could not: it
 			// is refused whole (start, refuseTooLarge), so a client is never
 			// told a message is retained when it is not.
 			it.refused = err
 		} else {
-			it.retained = n.newRetainWrite(st.tenantID, rel, it.msg.Payload, qos, it.msg.Props, st.rawID)
+			it.retained = n.newRetainWrite(st.tenantID, rel, payload, qos, it.msg.Props, st.rawID)
 		}
 	}
 
@@ -1255,15 +1321,27 @@ func (b *Broker) commitPublish(cl *mqtt.Client, st *clientState, rel string, pk 
 
 // appendHost appends a host publish (Publish, DevicePublish) at QoS 1 or 2
 // to the log and waits for the commit; every node, this one included,
-// delivers it from its reader. A retained one is then written to the cell's
+// delivers it from its reader. A payload over the tenant's claim threshold
+// goes to the claim store first. A retained one is then written to the cell's
 // retained store (clusterretained.go) under the same ctx; its error is
 // returned, though the message is in the log by then.
 func (b *Broker) appendHost(ctx context.Context, tenantID, name string, payload []byte, qos byte, retain bool) error {
 	n := b.cluster
 
-	_, _, err := n.Log.Append(ctx, cluster.LogMessage{
+	msg := cluster.LogMessage{
 		Tenant: tenantID, Topic: name, Payload: payload, QoS: qos, Retain: retain, Origin: n.Config.NodeID,
-	}, newMsgID())
+	}
+
+	if n.shouldClaim(tenantID, len(payload)) {
+		c, _, err := n.storeClaim(ctx, claimLogPrefix, tenantID, payload)
+		if err != nil {
+			return err
+		}
+
+		msg.Payload, msg.Claim = nil, c
+	}
+
+	_, _, err := n.Log.Append(ctx, msg, newMsgID())
 	if err != nil {
 		return err
 	}

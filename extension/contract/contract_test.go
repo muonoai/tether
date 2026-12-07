@@ -283,7 +283,7 @@ func TestTenantsLifecycle(t *testing.T) {
 
 	created := h.mustCommand("tenants.create", map[string]any{
 		"appId": testApp, "externalId": "acme", "name": "Acme",
-		"limits": map[string]any{"maxConnections": 5, "messagesPerSecond": 2.5, "burst": 3, "maxSessionExpirySeconds": 3600, "maxSessions": 7},
+		"limits": map[string]any{"maxConnections": 5, "messagesPerSecond": 2.5, "burst": 3, "maxSessionExpirySeconds": 3600, "maxSessions": 7, "claimThreshold": 4096},
 	})
 
 	tid := created["id"].(string)
@@ -296,7 +296,7 @@ func TestTenantsLifecycle(t *testing.T) {
 	assert.NotEmpty(t, created["updatedAt"])
 	assert.Equal(t, map[string]any{
 		"maxConnections": float64(5), "messagesPerSecond": 2.5, "burst": float64(3), "maxSessionExpirySeconds": float64(3600),
-		"maxSessions": float64(7),
+		"maxSessions": float64(7), "claimThreshold": float64(4096),
 	}, created["limits"])
 
 	// The wire is camelCase only.
@@ -341,7 +341,7 @@ func TestTenantsLifecycle(t *testing.T) {
 	assert.Equal(t, true, upd["enabled"])
 	assert.Equal(t, map[string]any{
 		"maxConnections": float64(9), "messagesPerSecond": float64(0), "burst": float64(0), "maxSessionExpirySeconds": float64(0),
-		"maxSessions": float64(0),
+		"maxSessions": float64(0), "claimThreshold": float64(0),
 	}, upd["limits"])
 
 	_, err = h.command("tenants.update", map[string]any{"tenantId": tid, "limits": map[string]any{"maxConnections": -1}})
@@ -422,7 +422,12 @@ func TestTenantScopedIntentsRefuseWithoutTenantID(t *testing.T) {
 	m, err := loader.Load(bytes.NewReader(manifestYAML), "tether/contract/manifest.yaml")
 	require.NoError(t, err)
 
-	open := map[string]bool{"session.info": true, "overview.stats": true, "tenants.list": true, "tenants.create": true}
+	// overview.stats and rates.get without a tenantId are an operator's
+	// totals (sums, never rows), and nodes.list names no tenant at all.
+	open := map[string]bool{
+		"session.info": true, "overview.stats": true, "rates.get": true, "nodes.list": true,
+		"tenants.list": true, "tenants.create": true,
+	}
 	denied := 0
 
 	for _, in := range m.Intents {
@@ -439,7 +444,7 @@ func TestTenantScopedIntentsRefuseWithoutTenantID(t *testing.T) {
 		requireCode(t, dashcontract.CodePermissionDenied, derr)
 	}
 
-	assert.Equal(t, 20, denied)
+	assert.Equal(t, 23, denied)
 
 	// An empty string is no tenant either.
 	_, err = h.query("devices.list", map[string]any{"tenantId": ""})
@@ -711,6 +716,20 @@ func TestBrokerIntentsAreUnavailableWhileStopped(t *testing.T) {
 	requireCode(t, dashcontract.CodeUnavailable, err)
 
 	_, err = h.query("retained.list", map[string]any{"tenantId": tid})
+	requireCode(t, dashcontract.CodeUnavailable, err)
+
+	for intent, in := range map[string]map[string]any{
+		"retained.get":       {"tenantId": tid, "topic": "a/b"},
+		"subscriptions.list": {"tenantId": tid},
+		"quotas.get":         {"tenantId": tid},
+		"rates.get":          {"tenantId": tid},
+		"nodes.list":         {},
+	} {
+		_, err = h.query(intent, in)
+		requireCode(t, dashcontract.CodeUnavailable, err)
+	}
+
+	_, err = h.query("rates.get", map[string]any{})
 	requireCode(t, dashcontract.CodeUnavailable, err)
 
 	for intent, in := range map[string]map[string]any{

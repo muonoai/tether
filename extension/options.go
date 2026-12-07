@@ -10,6 +10,7 @@ import (
 	"github.com/muonoai/tether/metering"
 	"github.com/muonoai/tether/placement"
 	"github.com/muonoai/tether/store"
+	"github.com/muonoai/tether/tenantcfg"
 )
 
 // Option configures the extension.
@@ -240,4 +241,41 @@ func WithInsecureDashboard() Option {
 // The config key dashboard_operators: true does the same.
 func WithDashboardOperators() Option {
 	return func(e *Extension) { e.config.DashboardOperators = true }
+}
+
+// WithTenantConfig sets the per-tenant config block (tenant_config), as
+// given, Enabled included. A zero duration gets tenantcfg.DefaultConfig's,
+// so {Enabled: true} turns it on with the defaults.
+func WithTenantConfig(cfg tenantcfg.Config) Option {
+	return func(e *Extension) {
+		def := tenantcfg.DefaultConfig()
+
+		if cfg.CacheTTL == 0 {
+			cfg.CacheTTL = def.CacheTTL
+		}
+
+		if cfg.RetryAfter == 0 {
+			cfg.RetryAfter = def.RetryAfter
+		}
+
+		if cfg.Timeout == 0 {
+			cfg.Timeout = def.Timeout
+		}
+
+		if cfg.RefreshInterval == 0 {
+			cfg.RefreshInterval = def.RefreshInterval
+		}
+
+		e.config.TenantConfig = cfg
+	}
+}
+
+// WithTenantConfigStore keeps per-tenant config and secrets in s instead of
+// vault, and turns tenant_config on. Start then needs no vault in the
+// container.
+func WithTenantConfigStore(s tenantcfg.Store) Option {
+	return func(e *Extension) {
+		e.cfgStore = s
+		e.config.TenantConfig.Enabled = true
+	}
 }
