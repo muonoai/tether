@@ -103,6 +103,10 @@ func (e *Extension) validateProduct() error {
 		return fmt.Errorf("tether: claim_check config: %w", err)
 	}
 
+	if err := e.config.Placement.Validate(e.clusterCell()); err != nil {
+		return fmt.Errorf("tether: placement config: %w", err)
+	}
+
 	return nil
 }
 

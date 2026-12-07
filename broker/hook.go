@@ -132,7 +132,7 @@ func (h *hook) OnConnectAuthenticate(cl *mqtt.Client, pk packets.Packet) bool {
 	// client is sent there before anything is loaded for it here.
 	if h.b.cluster != nil {
 		if ref := h.b.placeConnect(cl, tenantID, log); ref != "" {
-			return h.redirect(cl, log, ref)
+			return h.redirectToNode(cl, log, ref)
 		}
 	}
 
@@ -236,6 +236,12 @@ func (h *hook) authorize(ctx context.Context, cl *mqtt.Client, pk packets.Packet
 
 	if !ident.Tenant.Enabled {
 		return nil, nil, h.refuse(cl, log, packets.ErrNotAuthorized, "tenant disabled", nil)
+	}
+
+	// A tenant lives in one cell, and its clients go there: nothing else
+	// about it is looked at here, its grants included.
+	if home, away := h.b.elsewhere(ident.Tenant); away {
+		return nil, nil, h.redirectToCell(ctx, cl, log, home)
 	}
 
 	if !ident.ExpiresAt.IsZero() && !time.Now().Before(ident.ExpiresAt) {
@@ -449,7 +455,7 @@ func (h *hook) refuse(cl *mqtt.Client, log *slog.Logger, code packets.Code, msg 
 // for a refusal that shares its code with another (0x97 for a tenant that is
 // not entitled and for one at its connection limit).
 func (h *hook) refuseAs(cl *mqtt.Client, log *slog.Logger, code packets.Code, reason, msg string, err error) bool {
-	h.b.state.refuse(cl, code, "")
+	h.b.state.refuse(cl, code)
 	h.b.deps.Metrics.AuthFailure(reason)
 	h.auditRefusal(cl, code, reason, msg)
 	log.Info("tether: connection refused", slog.String("reason", msg), slog.Int("code", int(code.Code)), slog.Any("error", err))
@@ -477,7 +483,11 @@ func v3ConnackCode(code packets.Code) byte {
 	switch code {
 	case packets.ErrBadUsernameOrPassword:
 		return packets.ErrMalformedUsernameOrPassword.Code // 0x04, bad user name or password
-	case packets.ErrServerUnavailable, packets.ErrQuotaExceeded, packets.ErrConnectionRateExceeded:
+	case packets.ErrServerUnavailable, packets.ErrQuotaExceeded, packets.ErrConnectionRateExceeded,
+		packets.ErrUseAnotherServer, packets.ErrServerMoved:
+		// 3.1.1 has no redirect: a client of a tenant in another cell is
+		// told the service is unavailable here and tries again, which
+		// lands it right once its DNS or SNI routing does.
 		return packets.Err3ServerUnavailable.Code
 	case packets.ErrClientIdentifierNotValid:
 		return packets.Err3ClientIdentifierNotValid.Code
@@ -782,7 +792,7 @@ func (h *hook) OnPacketEncode(cl *mqtt.Client, pk packets.Packet) packets.Packet
 		} else {
 			pk.ReasonCode = rf.code.Code
 			pk.Properties.ReasonString = rf.code.Reason
-			pk.Properties.ServerReference = rf.serverRef
+			pk.Properties.ServerReference = rf.ref
 		}
 
 		return pk
@@ -850,11 +860,12 @@ func (h *hook) OnPacketEncode(cl *mqtt.Client, pk packets.Packet) packets.Packet
 			return unsendable(pk)
 		}
 
-		// A node moving a client to the node it belongs on (clusterpin.go)
-		// names that node.
-		if pk.ReasonCode == packets.ErrUseAnotherServer.Code {
+		// A tenant moved to another cell (disconnectMoved), or a client moved
+		// to the node its tenant is pinned to (clusterpin.go): the client
+		// learns where.
+		if pk.ReasonCode == packets.ErrServerMoved.Code || pk.ReasonCode == packets.ErrUseAnotherServer.Code {
 			if st := h.b.state.get(cl); st != nil {
-				if ref := st.movedTo.Load(); ref != nil {
+				if ref := st.serverRef.Load(); ref != nil {
 					pk.Properties.ServerReference = *ref
 				}
 			}

@@ -163,6 +163,13 @@ func (a *API) publish(c forge.Context) error {
 	}
 
 	tn := ident.Tenant
+
+	// The tenant's messages live in its own cell: a publish here would go
+	// to a log none of its subscribers read.
+	if home, here := a.Broker.HomeCell(tn); !here {
+		return forge.NewHTTPError(http.StatusMisdirectedRequest, "tenant lives in cell "+home)
+	}
+
 	if !a.Limits.AllowMessage(tn.ID.String(), tn.Limits) {
 		c.SetHeader("Retry-After", "1")
 

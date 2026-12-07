@@ -171,6 +171,31 @@ tether:
   #   pinned_tenants: []   # Tether tenant IDs (ttnt_...)
   #   advertise: ""        # host:port clients reach this node at directly
 
+  # Run this node as one cell among several. Every tenant lives in exactly
+  # one cell, and the nodes of every cell share one control plane (the same
+  # Postgres database for tenants, keys and roles). A client of a tenant
+  # that lives elsewhere is turned away at CONNECT: an MQTT 5 client gets
+  # 0x9C use another server with the home cell's server_reference, a 3.1.1
+  # client gets server unavailable. When a tenant moves away, its clients
+  # here get 0x9D server moved. Register each cell first (POST /v1/cells).
+  # Off while this block is absent.
+  # placement:
+  #   enabled: true
+  #   cell: ""               # this node's cell; empty takes cluster.cell
+  #   default_cell: "demo"   # home of a tenant with no cell; the same everywhere
+  #   sweep_interval: 15s    # how often a node checks its tenants still live here
+  #
+  #   # An SNI router beside the broker: a TLS connection to it goes, still
+  #   # encrypted, to the cell of the tenant whose hostname it asks for (each
+  #   # cell's address is in its registration). This is how a 3.1.1 client
+  #   # reaches its cell. A name of no tenant goes to fallback_cell, or is
+  #   # closed when that is empty.
+  #   router:
+  #     listen: ""             # such as ":8884"; empty runs no router
+  #     fallback_cell: ""
+  #     hello_timeout: 5s
+  #     dial_timeout: 5s
+
   # Send each tenant's usage to Ledger, under the tenant's app_id and
   # external_id. Turning it on makes the binary run Ledger on the database
   # above; its own settings go in a ledger: section.

@@ -54,6 +54,12 @@ const (
 	ActionClientKick      = "admin.client.kick"
 	ActionSessionDelete   = "admin.session.delete"
 	ActionRetainedDelete  = "admin.retained.delete"
+	ActionTenantPlace     = "admin.tenant.place"
+	ActionTenantRelease   = "admin.tenant.release"
+	ActionRetainedImport  = "admin.retained.import"
+	ActionCellCreate      = "admin.cell.create"
+	ActionCellUpdate      = "admin.cell.update"
+	ActionCellDelete      = "admin.cell.delete"
 )
 
 // Event kinds, what Config.Events lists.

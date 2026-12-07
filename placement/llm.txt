@@ -1,0 +1,36 @@
+# tether/placement
+
+Import: github.com/muonoai/tether/placement
+
+Running a node of a deployment of several cells, where every tenant lives in exactly one cell (`tenant.Tenant.Cell`; empty means the default cell). The broker side (redirect at CONNECT, 0x9D on a move) is `broker.Placement`; this package has what sits around it.
+
+## Config
+
+`Config{Enabled bool; Cell, DefaultCell string; SweepInterval time.Duration; Router RouterConfig}`, yaml/json `enabled`, `cell`, `default_cell`, `sweep_interval`, `router`. `DefaultConfig()`: off, `DefaultSweepInterval` 15 s. `Validate(clusterCell)`: off checks nothing; on, the node's cell (`NodeCell(clusterCell)`: `Cell`, or `clusterCell` when empty) is required and must be a valid cell name, `Cell` and `clusterCell` must agree when both are set, `DefaultCell` is required and valid, `SweepInterval` not negative, and `Router.Validate()`. Off, a `router.listen` is an error (a router needs placement on). `Interval()` is `SweepInterval` or the default.
+
+## Directory
+
+`NewDirectory(get CellGetter) *Directory` (`CellGetter{GetCell(ctx, name)}`, `cell.Store` is one). `Cell(ctx, name)` serves a found cell from memory for `DefaultCacheTTL` (30 s) and returns a copy; an error, `tether.ErrNotFound` included, is never cached, so a cell registered later is found at once. `Evict(name)`. It is the broker's `CellDirectory`.
+
+## Sweeper
+
+`NewSweeper(node Node, src TenantSource, cell string, interval time.Duration, opts...)`. `Node{LiveTenants() []string; EnforcePlacement(ctx, *tenant.Tenant) int}` is `*broker.Broker`; `TenantSource{GetTenant; ListTenants}` is `store.Store`. Options `WithOnMoved(fn func(id.TenantID))` (the extension passes `service.Tenants.Evict`), `WithLogger(*slog.Logger)`.
+
+- Why: a move made through a node of the same cell reaches every node at once over the cell's control bus, but one made through another cell's admin API reaches this cell only through the shared store. Every node sweeps its own live tenants.
+- `Sweep(ctx) (int, error)`: nothing to do without live tenants. Lists the tenants placed in the node's cell (`ListFilter{Cell}`, pages of 500); each live tenant not on the list is read on its own (`ErrNotFound` skipped quietly, other errors logged and skipped, a malformed ID skipped), `onMoved` is called for one placed in another cell, and every one read goes to `EnforcePlacement`, which decides by its home (a tenant with no cell is the default cell's). Returns how many connections were disconnected. A list error ends the sweep before anyone is disconnected, so a store outage never empties a cell.
+- Cost: on the default cell's nodes a tenant with no cell is read once per sweep; placing every tenant avoids it.
+- `Start()` runs `Sweep` every interval in the background (a failure logged at Warn); `Stop()` cancels a sweep in progress and waits, and is safe to call twice.
+
+## SNI router (router.go)
+
+The load balancer half: route a TLS connection to its tenant's cell by the server name in its ClientHello, without terminating TLS (the cell's nodes hold the certificate; the router never sees a credential). This is how a 3.1.1 client, which has no redirect, reaches its cell: it connects by its tenant's hostname (`tenant.Tenant.Hostname`).
+
+- `RouterConfig{Listen, FallbackCell string; HelloTimeout, DialTimeout time.Duration}` (yaml `listen`, `fallback_cell`, `hello_timeout`, `dial_timeout`; both timeouts default 5 s). Empty `Listen` runs nothing. `FallbackCell` takes a connection whose server name is missing or names no tenant (usually the default cell, whose nodes redirect a 5.0 client of another cell once it authenticates); empty closes it. `Validate()`: a valid fallback name, timeouts not negative.
+- `NewHosts(get HostnameLookup, defaultCell) *Hosts` (`HostnameLookup{GetTenantByHostname}`, a store is one). `CellOf(ctx, serverName) (cell, found, err)`: lowercases and drops a trailing dot, serves a hit for 30 s and a miss for `DefaultMissTTL` (5 s), a tenant with no cell is `defaultCell`'s, a store error is returned and not remembered. `Evict(serverName)`.
+- `NewRouter(cfg, hosts CellResolver, cells CellLookup, log) *Router` (`*Hosts` and `*Directory` are the two). `Listen(ctx)` opens `cfg.Listen` and serves in the background, returning the address; `Serve(ln)` serves a listener you made, until `Close` (then `ErrRouterClosed`). `Close()` stops accepting, closes every routed connection both ways and waits.
+- Per connection: read up to one TLS record (16 KiB + 5) within `HelloTimeout` through `crypto/tls` with a `GetConfigForClient` that captures the name and aborts (`readServerName`; nothing is ever written to the client, so the aborted handshake's alert is dropped), pick the cell (`CellOf`, else `FallbackCell`), look its `Address` up, dial it within `DialTimeout`, replay the bytes read and splice both ways. Anything that is not a ClientHello, a lookup error, an unknown name with no fallback, a cell with no address and a dial failure all close the client.
+- Caches are the router's own: a moved hostname routes to the old cell for up to 30 s, which redirects a 5.0 client and refuses a 3.1.1 one meanwhile.
+
+Tests: `router_test.go` (echo cells behind a router: routing by name and case, the default cell, the fallback, no fallback, a cell with no address, non-TLS bytes, Close, the caches) and `e2e_test.go` (`TestSNIRoutesAn311ClientToItsCell`: two brokers with TLS and placement, a 3.1.1 client refused straight on the wrong cell and let in through the router by its hostname).
+
+Tests: `placement_test.go` (config, directory caching, sweeps with a fake node over the memory store, paging past 500, a store outage, the background loop).

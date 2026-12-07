@@ -35,6 +35,13 @@ type clientState struct {
 	tenant atomic.Pointer[tenant.Tenant]
 	grants atomic.Pointer[grants]
 
+	// serverRef is the Server Reference of the DISCONNECT on its way to the
+	// client: 0x9D server moved to the tenant's new cell (disconnectMoved,
+	// placement.go), or 0x9C use another server to the node its tenant is
+	// pinned to (clusterpin.go). Nil sends none, and a connection with one
+	// set is already being moved.
+	serverRef atomic.Pointer[string]
+
 	reloadMu sync.Mutex
 
 	// expiry disconnects the client when its credentials expire. Nil when
@@ -77,11 +84,6 @@ type clientState struct {
 	// calls OnDisconnect for.
 	ended     chan struct{}
 	endedOnce sync.Once
-
-	// movedTo is the Server Reference of the DISCONNECT 0x9C that moves the
-	// connection to the node its tenant belongs on (clusterpin.go). Nil
-	// until a move starts.
-	movedTo atomic.Pointer[string]
 
 	// pipe carries the connection's QoS 1 and 2 publishes to the log
 	// (clusterlog.go). Cluster mode only; set before the state is
@@ -305,8 +307,9 @@ const (
 // the new connection during a session takeover. byID points at the state of
 // the connection that currently owns a namespaced client ID.
 //
-// refusals holds the CONNACK reason a refused connection should get, and the
-// Server Reference of a redirect (clusterpin.go), from OnConnectAuthenticate
+// refusals holds the CONNACK reason a refused connection should get, and,
+// for a redirect, the Server Reference (placement.go, clusterpin.go), from
+// OnConnectAuthenticate
 // until OnPacketEncode rewrites mochi's default CONNACK.
 //
 // closing holds the states a sweep or a stale bind dropped, whose
@@ -603,17 +606,22 @@ func (r *registry) hasID(nsID string) bool {
 }
 
 // refusal is the CONNACK a refused connection gets: its reason and, for a
-// redirect (0x9C), the Server Reference.
+// redirect, the Server Reference (5.0 only; empty sends none).
 type refusal struct {
-	code      packets.Code
-	serverRef string
+	code packets.Code
+	ref  string
 }
 
-func (r *registry) refuse(cl *mqtt.Client, code packets.Code, serverRef string) {
+func (r *registry) refuse(cl *mqtt.Client, code packets.Code) {
+	r.refuseTo(cl, code, "")
+}
+
+// refuseTo is refuse with a Server Reference for the CONNACK.
+func (r *registry) refuseTo(cl *mqtt.Client, code packets.Code, ref string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
-	r.refusals[cl] = refusal{code: code, serverRef: serverRef}
+	r.refusals[cl] = refusal{code: code, ref: ref}
 }
 
 func (r *registry) takeRefusal(cl *mqtt.Client) (refusal, bool) {

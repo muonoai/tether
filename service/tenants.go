@@ -4,6 +4,7 @@ package service
 import (
 	"context"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 
@@ -19,18 +20,27 @@ const resolveTTL = 30 * time.Second
 
 // CreateTenantInput describes a tenant to create. AppID and ExternalID name
 // the host application's own tenant and are required.
+//
+// Cell places the tenant in a registered cell; empty uses the service's
+// default cell (WithDefaultCell), or none. Hostname is the DNS name an SNI
+// router routes the tenant's clients by, lowercased; empty gives it none.
 type CreateTenantInput struct {
 	AppID      string
 	ExternalID string
 	Name       string
 	Limits     tenant.Limits
+	Cell       string
+	Hostname   string
 }
 
-// UpdateTenantInput patches a tenant. A nil field is left unchanged.
+// UpdateTenantInput patches a tenant. A nil field is left unchanged. A
+// Hostname of "" clears the tenant's hostname. The cell is not here: Place
+// moves a tenant.
 type UpdateTenantInput struct {
-	Name    *string
-	Enabled *bool
-	Limits  *tenant.Limits
+	Name     *string
+	Enabled  *bool
+	Limits   *tenant.Limits
+	Hostname *string
 }
 
 // Tenants manages tenants and resolves the host application's (app, external)
@@ -62,6 +72,9 @@ type Tenants struct {
 	// cfgStore takes the writes. Both nil when it is off.
 	cfg      *tenantcfg.Cache
 	cfgStore tenantcfg.Store
+	// defaultCell is where Create places a tenant that names no cell
+	// (WithDefaultCell).
+	defaultCell string
 }
 
 type externalKey struct{ appID, externalID string }
@@ -98,6 +111,13 @@ func WithTenantConfig(cache *tenantcfg.Cache, cfgStore tenantcfg.Store) TenantsO
 	}
 }
 
+// WithDefaultCell makes Create place a tenant that names no cell in cell,
+// the deployment's default cell. Without it such a tenant has no cell, which
+// a node with placement on reads as the default cell its own config names.
+func WithDefaultCell(cell string) TenantsOption {
+	return func(t *Tenants) { t.defaultCell = cell }
+}
+
 // NewTenants returns a tenant service over s.
 func NewTenants(s store.Store, opts ...TenantsOption) *Tenants {
 	t := &Tenants{store: s, now: time.Now, cache: make(map[externalKey]cacheEntry)}
@@ -109,8 +129,10 @@ func NewTenants(s store.Store, opts ...TenantsOption) *Tenants {
 	return t
 }
 
-// Create stores a new, enabled tenant. A missing AppID or ExternalID wraps
-// tether.ErrInvalidInput. An ExternalID already used by another tenant, under
+// Create stores a new, enabled tenant. A missing AppID or ExternalID, a cell
+// that is not registered, or a malformed hostname wraps
+// tether.ErrInvalidInput, and a hostname another tenant holds
+// tether.ErrConflict. An ExternalID already used by another tenant, under
 // this app or any other, wraps tether.ErrConflict: keysmith and warden isolate
 // by tenant ID alone, so two tenants sharing an ExternalID would share keys
 // and roles.
@@ -128,6 +150,22 @@ func (s *Tenants) Create(ctx context.Context, in CreateTenantInput) (*tenant.Ten
 		return nil, fmt.Errorf("%w: external ID is required", tether.ErrInvalidInput)
 	}
 
+	placed := in.Cell
+	if placed == "" {
+		placed = s.defaultCell
+	}
+
+	if placed != "" {
+		if err := checkCellRegistered(ctx, s.store, placed); err != nil {
+			return nil, err
+		}
+	}
+
+	hostname, err := normalizeHostname(in.Hostname)
+	if err != nil {
+		return nil, err
+	}
+
 	s.createMu.Lock()
 	defer s.createMu.Unlock()
 
@@ -142,6 +180,8 @@ func (s *Tenants) Create(ctx context.Context, in CreateTenantInput) (*tenant.Ten
 		Name:       in.Name,
 		Enabled:    true,
 		Limits:     in.Limits,
+		Cell:       placed,
+		Hostname:   hostname,
 	}
 
 	if err := s.store.CreateTenant(ctx, t); err != nil {
@@ -206,12 +246,53 @@ func (s *Tenants) Update(ctx context.Context, tenantID id.TenantID, in UpdateTen
 		t.Limits = *in.Limits
 	}
 
+	if in.Hostname != nil {
+		if t.Hostname, err = normalizeHostname(*in.Hostname); err != nil {
+			return nil, err
+		}
+	}
+
+	return s.write(ctx, t)
+}
+
+// Place puts the tenant in cell, which must be registered, and evicts it
+// from the resolve cache. Placing a tenant in the cell it is in changes
+// nothing and writes nothing.
+//
+// Place only records where the tenant lives. Hand the result to the
+// broker's UpdateTenant, as for any change: the nodes of the cell it left
+// then disconnect its clients with 0x9D server moved, and every other cell
+// redirects them at CONNECT. Its sessions, queued messages and retained
+// messages stay in the old cell (see broker.Broker.ReleaseTenant).
+func (s *Tenants) Place(ctx context.Context, tenantID id.TenantID, cellName string) (*tenant.Tenant, error) {
+	if err := checkCellRegistered(ctx, s.store, cellName); err != nil {
+		return nil, err
+	}
+
+	t, err := s.store.GetTenant(ctx, tenantID)
+	if err != nil {
+		return nil, err
+	}
+
+	if t.Cell == cellName {
+		return t, nil
+	}
+
+	t.Cell = cellName
+
+	return s.write(ctx, t)
+}
+
+// write stores t and evicts it from the resolve cache.
+func (s *Tenants) write(ctx context.Context, t *tenant.Tenant) (*tenant.Tenant, error) {
+	tenantID := t.ID
+
 	// Evict on both sides of the write: before, so a failed write does not
 	// leave a reader on a value we were about to replace, and after, so a
 	// resolve that read the old row mid-write cannot repopulate the cache.
 	s.evict(tenantID)
 
-	err = s.store.UpdateTenant(ctx, t)
+	err := s.store.UpdateTenant(ctx, t)
 
 	s.evict(tenantID)
 
@@ -220,6 +301,22 @@ func (s *Tenants) Update(ctx context.Context, tenantID id.TenantID, in UpdateTen
 	}
 
 	return t, nil
+}
+
+// normalizeHostname lowercases name and checks it is a hostname a tenant can
+// hold; "" stays "". A malformed one wraps tether.ErrInvalidInput.
+func normalizeHostname(name string) (string, error) {
+	if name == "" {
+		return "", nil
+	}
+
+	name = strings.ToLower(name)
+
+	if err := tenant.CheckHostname(name); err != nil {
+		return "", fmt.Errorf("%w: %w", tether.ErrInvalidInput, err)
+	}
+
+	return name, nil
 }
 
 // Delete removes the tenant. It returns an error wrapping tether.ErrConflict

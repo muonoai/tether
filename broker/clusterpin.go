@@ -130,11 +130,11 @@ func (b *Broker) placeConnect(cl *mqtt.Client, tenantID string, log *slog.Logger
 	return ""
 }
 
-// redirect refuses a CONNECT with 0x9C (use another server) and ref as the
+// redirectToNode refuses a CONNECT with 0x9C (use another server) and ref as the
 // Server Reference. It is placement, not a failed login: it is neither
 // audited nor counted as an auth failure.
-func (h *hook) redirect(cl *mqtt.Client, log *slog.Logger, ref string) bool {
-	h.b.state.refuse(cl, packets.ErrUseAnotherServer, ref)
+func (h *hook) redirectToNode(cl *mqtt.Client, log *slog.Logger, ref string) bool {
+	h.b.state.refuseTo(cl, packets.ErrUseAnotherServer, ref)
 	h.b.cluster.pinRedirects.Add(1)
 	log.Debug("tether: client redirected to the node its tenant is placed on", slog.String("server_reference", ref))
 
@@ -196,7 +196,7 @@ func (b *Broker) movePinned() {
 	var moves []move
 
 	for _, st := range b.state.match(func(st *clientState) bool {
-		return !st.cl.Net.Inline && st.cl.Properties.ProtocolVersion == 5 && st.movedTo.Load() == nil
+		return !st.cl.Net.Inline && st.cl.Properties.ProtocolVersion == 5 && st.serverRef.Load() == nil
 	}) {
 		if len(moves) >= budget {
 			break
@@ -217,7 +217,7 @@ func (b *Broker) movePinned() {
 			continue
 		}
 
-		if st.movedTo.CompareAndSwap(nil, &ref) {
+		if st.serverRef.CompareAndSwap(nil, &ref) {
 			moves = append(moves, move{st: st, ref: ref})
 		}
 	}

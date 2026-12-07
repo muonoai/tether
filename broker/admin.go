@@ -257,7 +257,17 @@ func (b *Broker) applyTenant(snap *tenant.Tenant, async bool) {
 			continue
 		}
 
-		if snap.Enabled || srv == nil || st.cl.Closed() {
+		if srv == nil || st.cl.Closed() {
+			continue
+		}
+
+		if home, away := b.elsewhere(snap); away && snap.Enabled {
+			b.moveAway(srv, st, home, async)
+
+			continue
+		}
+
+		if snap.Enabled {
 			continue
 		}
 

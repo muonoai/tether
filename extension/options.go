@@ -8,6 +8,7 @@ import (
 	"github.com/muonoai/tether/broker"
 	"github.com/muonoai/tether/cluster"
 	"github.com/muonoai/tether/metering"
+	"github.com/muonoai/tether/placement"
 	"github.com/muonoai/tether/store"
 	"github.com/muonoai/tether/tenantcfg"
 )
@@ -130,6 +131,18 @@ func WithEntitlements(cfg metering.EntitlementConfig) Option {
 // sets the same thing.
 func WithAudit(cfg audit.Config) Option {
 	return func(e *Extension) { e.config.Audit = cfg }
+}
+
+// WithPlacement makes the node one cell among several (Config.Placement). A
+// zero SweepInterval takes the default.
+func WithPlacement(cfg placement.Config) Option {
+	return func(e *Extension) {
+		if cfg.SweepInterval == 0 {
+			cfg.SweepInterval = placement.DefaultSweepInterval
+		}
+
+		e.config.Placement = cfg
+	}
 }
 
 // WithJWT lets users and service accounts connect with an authsome JWT as the

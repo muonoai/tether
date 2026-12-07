@@ -42,6 +42,7 @@ import (
 	"github.com/muonoai/tether/events"
 	"github.com/muonoai/tether/limits"
 	"github.com/muonoai/tether/perm"
+	"github.com/muonoai/tether/placement"
 	"github.com/muonoai/tether/service"
 	"github.com/muonoai/tether/store"
 	"github.com/muonoai/tether/store/postgres"
@@ -137,6 +138,13 @@ type Extension struct {
 	// cfgStore is the per-tenant config store WithTenantConfigStore gave;
 	// nil reads vault from the container.
 	cfgStore tenantcfg.Store
+
+	// sweeper is the placement sweep of this broker run, nil with placement
+	// off. Stop ends it before the broker's Stop.
+	sweeper *placement.Sweeper
+	// router is the SNI router of this broker run, nil without
+	// placement.router.listen. Stop closes it first.
+	router *placement.Router
 }
 
 // New returns the extension. Options override DefaultConfig; the app's
@@ -314,7 +322,7 @@ func (e *Extension) Start(ctx context.Context) error {
 		return err
 	}
 
-	tenants := service.NewTenants(st, prod.tenantsOption(), tcfg.tenantsOption())
+	tenants := service.NewTenants(st, append(e.placementTenantOptions(), prod.tenantsOption(), tcfg.tenantsOption())...)
 	prod.bindTenants(tenants)
 	authn := auth.NewKeysmith(ks, tenants, st)
 
@@ -353,6 +361,7 @@ func (e *Extension) Start(ctx context.Context) error {
 		Cluster: cl.brokerDeps(),
 	}
 	prod.brokerDeps(&deps)
+	e.placementDeps(ctx, st, &deps)
 
 	if deps.Cluster != nil {
 		deps.Cluster.Claims = claims
@@ -387,6 +396,7 @@ func (e *Extension) Start(ctx context.Context) error {
 		Tenants: tenants,
 		Devices: service.NewDevices(st, tenants, ks, service.NewWardenRoles(wd),
 			service.WithSessions(b), service.WithLogger(slogger)),
+		Cells:             service.NewCells(st),
 		Roles:             perm.NewRoles(wd),
 		Broker:            b,
 		Auth:              authn,
@@ -445,6 +455,24 @@ func (e *Extension) Start(ctx context.Context) error {
 		return err
 	}
 
+	// The SNI router, when configured, before anything else runs that a
+	// failure would have to unwind.
+	router, rerr := e.startRouter(ctx, st, slogger)
+	if rerr != nil {
+		e.unbind()
+
+		sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), stopAfterFailedStart)
+		if serr := b.Stop(sctx); serr != nil {
+			e.Logger().Warn("tether: stopping the broker after a failed start", forge.F("error", serr.Error()))
+		}
+
+		cancel()
+		cl.close()
+		prod.abort(ctx)
+
+		return rerr
+	}
+
 	// Ruling R13: the meter starts only once the broker runs, and this
 	// broker run gets exactly one.
 	prod.run(e.config, b)
@@ -452,9 +480,12 @@ func (e *Extension) Start(ctx context.Context) error {
 
 	started = true
 
+	sweeper := e.startSweeper(b, st, tenants, slogger)
+
 	e.mu.Lock()
 	e.broker, e.services, e.active, e.started, e.cell, e.product = b, services, st, true, cl, prod
 	e.tenantCfg = tcfg
+	e.sweeper, e.router = sweeper, router
 	e.mu.Unlock()
 
 	e.MarkStarted()
@@ -665,11 +696,19 @@ func (e *Extension) Stop(ctx context.Context) error {
 	e.unbind()
 
 	e.mu.Lock()
-	b, cl, prod, tcfg := e.broker, e.cell, e.product, e.tenantCfg
-	e.started, e.cell, e.product, e.tenantCfg = false, nil, nil, nil
+	b, cl, prod, tcfg, sweeper, router := e.broker, e.cell, e.product, e.tenantCfg, e.sweeper, e.router
+	e.started, e.cell, e.product, e.tenantCfg, e.sweeper, e.router = false, nil, nil, nil, nil, nil
 	e.mu.Unlock()
 
 	e.MarkStopped()
+
+	if router != nil {
+		_ = router.Close()
+	}
+
+	if sweeper != nil {
+		sweeper.Stop()
+	}
 
 	// Ruling R17: the entitlement loop and its background refreshes end
 	// before the broker and ledger stop. So does the per-tenant config's

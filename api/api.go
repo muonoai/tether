@@ -39,8 +39,13 @@ const (
 type Services struct {
 	Tenants *service.Tenants
 	Devices *service.Devices
-	Roles   *perm.Roles
-	Broker  *broker.Broker
+
+	// Cells serves the cell registry (/v1/cells) and tenant placement
+	// (PUT /v1/tenants/:tenantId/cell). Nil mounts none of those routes.
+	Cells *service.Cells
+
+	Roles  *perm.Roles
+	Broker *broker.Broker
 
 	// Auth, Perms and Limits serve POST /v1/publish: the same authenticator,
 	// grant loader and rate limiter the broker runs MQTT connections through.
@@ -104,6 +109,8 @@ func Register(admin, public forge.Router, s Services) error {
 		a.registerDevices(admin),
 		a.registerRoles(admin),
 		a.registerClients(admin),
+		a.registerCells(admin),
+		a.registerRelease(admin),
 		a.registerPublish(public),
 	)
 }

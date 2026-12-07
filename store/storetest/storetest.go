@@ -50,6 +50,14 @@ func Run(t *testing.T, newStore func(t *testing.T) store.Store) {
 		{"DeviceUpdateSetsUpdatedAt", testDeviceUpdateSetsUpdatedAt},
 		{"DeviceCreateWithoutTenant", testDeviceCreateWithoutTenant},
 		{"CountDevices", testCountDevices},
+		{"TenantPlacement", testTenantPlacement},
+		{"TenantHostnameUnique", testTenantHostnameUnique},
+		{"TenantListByCell", testTenantListByCell},
+		{"TenantPlacementInvalidInput", testTenantPlacementInvalidInput},
+		{"CellCRUD", testCellCRUD},
+		{"CellNotFound", testCellNotFound},
+		{"CellInvalidInput", testCellInvalidInput},
+		{"CellList", testCellList},
 	}
 
 	for _, tt := range tests {
@@ -129,6 +137,8 @@ func assertTenantEqual(t *testing.T, want, got *tenant.Tenant) {
 	assert.Equal(t, want.Name, got.Name)
 	assert.Equal(t, want.Enabled, got.Enabled)
 	assert.Equal(t, want.Limits, got.Limits)
+	assert.Equal(t, want.Cell, got.Cell)
+	assert.Equal(t, want.Hostname, got.Hostname)
 	assert.True(t, want.CreatedAt.Equal(got.CreatedAt), "CreatedAt: want %v got %v", want.CreatedAt, got.CreatedAt)
 	assert.True(t, want.UpdatedAt.Equal(got.UpdatedAt), "UpdatedAt: want %v got %v", want.UpdatedAt, got.UpdatedAt)
 }

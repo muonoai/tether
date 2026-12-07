@@ -108,6 +108,7 @@ func newEnvMW(t *testing.T, adjust func(*api.Services), mw ...forge.Middleware) 
 	services := api.Services{
 		Tenants: tenants,
 		Devices: devices,
+		Cells:   service.NewCells(st),
 		Roles:   perm.NewRoles(wd),
 		Broker:  b,
 		Auth:    authn,

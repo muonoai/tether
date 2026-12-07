@@ -1,6 +1,7 @@
 package tenant_test
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -80,4 +81,34 @@ func TestListFilterValidate(t *testing.T) {
 			assert.Contains(t, err.Error(), tt.wantErr)
 		})
 	}
+}
+
+func TestCheckHostname(t *testing.T) {
+	for _, ok := range []string{"a", "acme.example.com", "a-1.b2.example", strings.Repeat("a", 63) + ".com"} {
+		assert.NoError(t, tenant.CheckHostname(ok), ok)
+	}
+
+	long := strings.Repeat(strings.Repeat("a", 60)+".", 5)
+	long = long[:len(long)-1]
+
+	for _, bad := range []string{
+		"", "Acme.com", "acme..com", ".acme.com", "acme.com.", "-a.com", "a-.com", "a_b.com", "*.acme.com",
+		strings.Repeat("a", 64) + ".com", long, "a b.com",
+	} {
+		assert.Error(t, tenant.CheckHostname(bad), bad)
+	}
+}
+
+func TestValidateChecksCellAndHostname(t *testing.T) {
+	tn := &tenant.Tenant{ID: id.NewTenantID(), Cell: "east", Hostname: "acme.example.com"}
+	require.NoError(t, tn.Validate())
+
+	tn.Cell = "East"
+	require.Error(t, tn.Validate())
+
+	tn.Cell, tn.Hostname = "", "Acme.example.com"
+	require.Error(t, tn.Validate())
+
+	require.Error(t, tenant.ListFilter{Cell: "bad-cell"}.Validate())
+	require.NoError(t, tenant.ListFilter{Cell: "east"}.Validate())
 }

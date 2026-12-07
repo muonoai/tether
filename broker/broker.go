@@ -26,6 +26,7 @@ import (
 	"github.com/muonoai/tether"
 	"github.com/muonoai/tether/audit"
 	"github.com/muonoai/tether/auth"
+	"github.com/muonoai/tether/cell"
 	"github.com/muonoai/tether/limits"
 )
 
@@ -55,6 +56,12 @@ type Deps struct {
 	// PUBLISHes and SUBSCRIBEs and session takeovers (never single messages
 	// or deliveries). Its Emit must not block. Nil records nothing.
 	Audit audit.Emitter
+
+	// Placement makes the broker a node of one cell among several: a
+	// tenant that lives in another cell is redirected at CONNECT and
+	// disconnected when it moves away (placement.go). Nil serves every
+	// tenant.
+	Placement *Placement
 
 	// Cluster makes the broker one node of a cell. Nil runs it alone,
 	// exactly as without clustering. With a cluster mochi's storage hook is
@@ -164,6 +171,16 @@ func New(cfg Config, deps Deps) (*Broker, error) {
 
 	if deps.Perms == nil {
 		return nil, invalid("deps.Perms is required")
+	}
+
+	if p := deps.Placement; p != nil {
+		if err := cell.CheckName(p.Cell); err != nil {
+			return nil, invalid("deps.Placement.Cell: " + err.Error())
+		}
+
+		if err := cell.CheckName(p.DefaultCell); err != nil {
+			return nil, invalid("deps.Placement.DefaultCell: " + err.Error())
+		}
 	}
 
 	if deps.Limits == nil {
@@ -619,4 +636,13 @@ func (b *Broker) Addr() net.Addr {
 	defer b.mu.Unlock()
 
 	return b.tcpAddr
+}
+
+// TLSAddr returns the TLS listener's address, or nil when there is none or
+// the broker has not started.
+func (b *Broker) TLSAddr() net.Addr {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	return b.tlsAddr
 }

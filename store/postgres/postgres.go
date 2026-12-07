@@ -21,6 +21,7 @@ import (
 	_ "github.com/xraph/grove/drivers/pgdriver/pgmigrate"
 
 	"github.com/muonoai/tether"
+	"github.com/muonoai/tether/cell"
 	"github.com/muonoai/tether/device"
 	"github.com/muonoai/tether/id"
 	"github.com/muonoai/tether/store"
@@ -140,7 +141,7 @@ func (s *Store) CreateTenant(ctx context.Context, t *tenant.Tenant) error {
 
 	if _, err := s.pg.NewInsert(m).Exec(ctx); err != nil {
 		if isConflict(err) {
-			return opErr(op, tether.ErrConflict, "tenant ID, or app and external ID, already exists")
+			return opErr(op, tether.ErrConflict, "tenant ID, app and external ID, or hostname already exists")
 		}
 
 		return wrapErr(op, err)
@@ -189,6 +190,27 @@ func (s *Store) GetTenantByExternal(ctx context.Context, appID, externalID strin
 	return decode(op, m, tenantFromModel)
 }
 
+// GetTenantByHostname implements tenant.Store.
+func (s *Store) GetTenantByHostname(ctx context.Context, hostname string) (*tenant.Tenant, error) {
+	const op = "get tenant by hostname"
+
+	if hostname == "" {
+		return nil, opErr(op, tether.ErrNotFound, "empty hostname")
+	}
+
+	m := new(tenantModel)
+
+	if err := s.pg.NewSelect(m).Where("hostname = ?", hostname).Scan(ctx); err != nil {
+		if isNoRows(err) {
+			return nil, opErr(op, tether.ErrNotFound, hostname)
+		}
+
+		return nil, wrapErr(op, err)
+	}
+
+	return decode(op, m, tenantFromModel)
+}
+
 // UpdateTenant implements tenant.Store.
 func (s *Store) UpdateTenant(ctx context.Context, t *tenant.Tenant) error {
 	const op = "update tenant"
@@ -215,6 +237,8 @@ func (s *Store) UpdateTenant(ctx context.Context, t *tenant.Tenant) error {
 		Set("name = ?", m.Name).
 		Set("enabled = ?", m.Enabled).
 		Set("limits = ?", m.Limits).
+		Set("cell = ?", m.Cell).
+		Set("hostname = ?", m.Hostname).
 		Set("updated_at = GREATEST(?, updated_at + interval '1 microsecond')", m.UpdatedAt).
 		Where("id = ?", m.ID).
 		Returning("created_at", "updated_at").
@@ -224,7 +248,7 @@ func (s *Store) UpdateTenant(ctx context.Context, t *tenant.Tenant) error {
 		case isNoRows(err):
 			return opErr(op, tether.ErrNotFound, m.ID)
 		case isConflict(err):
-			return opErr(op, tether.ErrConflict, "app and external ID are already mapped")
+			return opErr(op, tether.ErrConflict, "app and external ID, or hostname, are already taken")
 		default:
 			return wrapErr(op, err)
 		}
@@ -257,7 +281,12 @@ func (s *Store) ListTenants(ctx context.Context, f tenant.ListFilter) ([]*tenant
 
 	var models []tenantModel
 
-	q := page(s.pg.NewSelect(&models).OrderExpr(`created_at, id COLLATE "C"`), f.Limit, f.Offset)
+	sel := s.pg.NewSelect(&models).OrderExpr(`created_at, id COLLATE "C"`)
+	if f.Cell != "" {
+		sel = sel.Where("cell = ?", f.Cell)
+	}
+
+	q := page(sel, f.Limit, f.Offset)
 	if err := q.Scan(ctx); err != nil && !isNoRows(err) {
 		return nil, wrapErr(op, err)
 	}
@@ -271,6 +300,117 @@ func (s *Store) ListTenants(ctx context.Context, f tenant.ListFilter) ([]*tenant
 		}
 
 		out = append(out, t)
+	}
+
+	return out, nil
+}
+
+// ── Cells ───────────────────────────────────────────────
+
+// CreateCell implements cell.Store.
+func (s *Store) CreateCell(ctx context.Context, c *cell.Cell) error {
+	const op = "create cell"
+
+	if err := c.Validate(); err != nil {
+		return invalidErr(op, err)
+	}
+
+	ts := now()
+	created, updated := stamp(c.CreatedAt, ts), stamp(c.UpdatedAt, ts)
+
+	if _, err := s.pg.NewInsert(cellToModel(c, created, updated)).Exec(ctx); err != nil {
+		if isConflict(err) {
+			return opErr(op, tether.ErrConflict, "cell "+c.Name+" exists")
+		}
+
+		return wrapErr(op, err)
+	}
+
+	c.CreatedAt, c.UpdatedAt = created, updated
+
+	return nil
+}
+
+// GetCell implements cell.Store.
+func (s *Store) GetCell(ctx context.Context, name string) (*cell.Cell, error) {
+	const op = "get cell"
+
+	m := new(cellModel)
+
+	if err := s.pg.NewSelect(m).Where("name = ?", name).Scan(ctx); err != nil {
+		if isNoRows(err) {
+			return nil, opErr(op, tether.ErrNotFound, name)
+		}
+
+		return nil, wrapErr(op, err)
+	}
+
+	return decode(op, m, cellFromModel)
+}
+
+// UpdateCell implements cell.Store.
+func (s *Store) UpdateCell(ctx context.Context, c *cell.Cell) error {
+	const op = "update cell"
+
+	if err := c.Validate(); err != nil {
+		return invalidErr(op, err)
+	}
+
+	m := cellToModel(c, time.Time{}, now())
+
+	var created, stamped time.Time
+
+	err := s.pg.NewUpdate(m).
+		Set("server_reference = ?", m.ServerReference).
+		Set("address = ?", m.Address).
+		Set("updated_at = ?", m.UpdatedAt).
+		Where("name = ?", m.Name).
+		Returning("created_at", "updated_at").
+		Scan(ctx, &created, &stamped)
+	if err != nil {
+		if isNoRows(err) {
+			return opErr(op, tether.ErrNotFound, m.Name)
+		}
+
+		return wrapErr(op, err)
+	}
+
+	c.CreatedAt, c.UpdatedAt = created.UTC(), stamped.UTC()
+
+	return nil
+}
+
+// DeleteCell implements cell.Store. It does not look at the cell's tenants.
+func (s *Store) DeleteCell(ctx context.Context, name string) error {
+	const op = "delete cell"
+
+	res, err := s.pg.NewDelete((*cellModel)(nil)).Where("name = ?", name).Exec(ctx)
+	if err != nil {
+		return wrapErr(op, err)
+	}
+
+	return requireAffected(op, res, name)
+}
+
+// ListCells implements cell.Store, ordered by name.
+func (s *Store) ListCells(ctx context.Context) ([]*cell.Cell, error) {
+	const op = "list cells"
+
+	var models []cellModel
+
+	if err := s.pg.NewSelect(&models).OrderExpr(`name COLLATE "C"`).Scan(ctx); err != nil && !isNoRows(err) {
+		return nil, wrapErr(op, err)
+	}
+
+	out := make([]*cell.Cell, 0, len(models))
+
+	for i := range models {
+		c, err := decode(op, &models[i], cellFromModel)
+		if err != nil {
+			return nil, err
+		}
+
+		out = append(out, c)
 	}
 
 	return out, nil

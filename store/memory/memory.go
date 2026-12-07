@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/muonoai/tether"
+	"github.com/muonoai/tether/cell"
 	"github.com/muonoai/tether/device"
 	"github.com/muonoai/tether/id"
 	"github.com/muonoai/tether/store"
@@ -32,6 +33,10 @@ type Store struct {
 
 	tenants  map[string]*tenant.Tenant
 	external map[externalKey]string
+	// hostnames maps a non-empty tenant hostname to its tenant ID.
+	hostnames map[string]string
+
+	cells map[string]*cell.Cell
 
 	// devices is keyed by device ID alone: IDs are globally unique, and a
 	// lookup under the wrong tenant is reported as not found.
@@ -44,10 +49,12 @@ type Store struct {
 // New returns an empty Store.
 func New() *Store {
 	return &Store{
-		tenants:  make(map[string]*tenant.Tenant),
-		external: make(map[externalKey]string),
-		devices:  make(map[string]*device.Device),
-		byKey:    make(map[string]string),
+		tenants:   make(map[string]*tenant.Tenant),
+		external:  make(map[externalKey]string),
+		hostnames: make(map[string]string),
+		cells:     make(map[string]*cell.Cell),
+		devices:   make(map[string]*device.Device),
+		byKey:     make(map[string]string),
 	}
 }
 
@@ -125,6 +132,10 @@ func (s *Store) CreateTenant(ctx context.Context, t *tenant.Tenant) error {
 		return opErr(op, tether.ErrConflict, "app and external ID are already mapped")
 	}
 
+	if _, ok := s.hostnames[t.Hostname]; ok && t.Hostname != "" {
+		return opErr(op, tether.ErrConflict, "hostname "+t.Hostname+" is taken")
+	}
+
 	ts := now()
 	if t.CreatedAt.IsZero() {
 		t.CreatedAt = ts
@@ -141,6 +152,10 @@ func (s *Store) CreateTenant(ctx context.Context, t *tenant.Tenant) error {
 	cp := *t
 	s.tenants[key] = &cp
 	s.external[ext] = key
+
+	if t.Hostname != "" {
+		s.hostnames[t.Hostname] = key
+	}
 
 	return nil
 }
@@ -183,6 +198,25 @@ func (s *Store) GetTenantByExternal(ctx context.Context, appID, externalID strin
 	return &cp, nil
 }
 
+// GetTenantByHostname implements tenant.Store.
+func (s *Store) GetTenantByHostname(ctx context.Context, hostname string) (*tenant.Tenant, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	key, ok := s.hostnames[hostname]
+	if !ok || hostname == "" {
+		return nil, opErr("get tenant by hostname", tether.ErrNotFound, hostname)
+	}
+
+	cp := *s.tenants[key]
+
+	return &cp, nil
+}
+
 // UpdateTenant implements tenant.Store.
 func (s *Store) UpdateTenant(ctx context.Context, t *tenant.Tenant) error {
 	const op = "update tenant"
@@ -212,6 +246,10 @@ func (s *Store) UpdateTenant(ctx context.Context, t *tenant.Tenant) error {
 		return opErr(op, tether.ErrConflict, "app and external ID are already mapped")
 	}
 
+	if owner, taken := s.hostnames[t.Hostname]; taken && owner != key && t.Hostname != "" {
+		return opErr(op, tether.ErrConflict, "hostname "+t.Hostname+" is taken")
+	}
+
 	t.CreatedAt = old.CreatedAt
 	t.UpdatedAt = now()
 
@@ -227,6 +265,14 @@ func (s *Store) UpdateTenant(ctx context.Context, t *tenant.Tenant) error {
 	if oldExt != newExt {
 		delete(s.external, oldExt)
 		s.external[newExt] = key
+	}
+
+	if old.Hostname != t.Hostname {
+		delete(s.hostnames, old.Hostname)
+
+		if t.Hostname != "" {
+			s.hostnames[t.Hostname] = key
+		}
 	}
 
 	return nil
@@ -249,6 +295,7 @@ func (s *Store) DeleteTenant(ctx context.Context, tenantID id.TenantID) error {
 	}
 
 	delete(s.external, externalKey{t.AppID, t.ExternalID})
+	delete(s.hostnames, t.Hostname)
 	delete(s.tenants, key)
 
 	return nil
@@ -268,6 +315,10 @@ func (s *Store) ListTenants(ctx context.Context, f tenant.ListFilter) ([]*tenant
 	all := make([]*tenant.Tenant, 0, len(s.tenants))
 
 	for _, t := range s.tenants {
+		if f.Cell != "" && t.Cell != f.Cell {
+			continue
+		}
+
 		cp := *t
 		all = append(all, &cp)
 	}
@@ -282,6 +333,132 @@ func (s *Store) ListTenants(ctx context.Context, f tenant.ListFilter) ([]*tenant
 	})
 
 	return page(all, f.Limit, f.Offset), nil
+}
+
+// ── Cells ───────────────────────────────────────────────
+
+// CreateCell implements cell.Store.
+func (s *Store) CreateCell(ctx context.Context, c *cell.Cell) error {
+	const op = "create cell"
+
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+
+	if err := c.Validate(); err != nil {
+		return opErr(op, tether.ErrInvalidInput, err.Error())
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if _, ok := s.cells[c.Name]; ok {
+		return opErr(op, tether.ErrConflict, "cell "+c.Name+" exists")
+	}
+
+	ts := now()
+	if c.CreatedAt.IsZero() {
+		c.CreatedAt = ts
+	} else {
+		c.CreatedAt = normalize(c.CreatedAt)
+	}
+
+	if c.UpdatedAt.IsZero() {
+		c.UpdatedAt = ts
+	} else {
+		c.UpdatedAt = normalize(c.UpdatedAt)
+	}
+
+	cp := *c
+	s.cells[c.Name] = &cp
+
+	return nil
+}
+
+// GetCell implements cell.Store.
+func (s *Store) GetCell(ctx context.Context, name string) (*cell.Cell, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	c, ok := s.cells[name]
+	if !ok {
+		return nil, opErr("get cell", tether.ErrNotFound, name)
+	}
+
+	cp := *c
+
+	return &cp, nil
+}
+
+// UpdateCell implements cell.Store.
+func (s *Store) UpdateCell(ctx context.Context, c *cell.Cell) error {
+	const op = "update cell"
+
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+
+	if err := c.Validate(); err != nil {
+		return opErr(op, tether.ErrInvalidInput, err.Error())
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	old, ok := s.cells[c.Name]
+	if !ok {
+		return opErr(op, tether.ErrNotFound, c.Name)
+	}
+
+	c.CreatedAt = old.CreatedAt
+	c.UpdatedAt = now()
+
+	cp := *c
+	s.cells[c.Name] = &cp
+
+	return nil
+}
+
+// DeleteCell implements cell.Store. It does not look at the cell's tenants.
+func (s *Store) DeleteCell(ctx context.Context, name string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if _, ok := s.cells[name]; !ok {
+		return opErr("delete cell", tether.ErrNotFound, name)
+	}
+
+	delete(s.cells, name)
+
+	return nil
+}
+
+// ListCells implements cell.Store, ordered by name.
+func (s *Store) ListCells(ctx context.Context) ([]*cell.Cell, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
+	s.mu.RLock()
+	out := make([]*cell.Cell, 0, len(s.cells))
+
+	for _, c := range s.cells {
+		cp := *c
+		out = append(out, &cp)
+	}
+	s.mu.RUnlock()
+
+	slices.SortFunc(out, func(a, b *cell.Cell) int { return cmp.Compare(a.Name, b.Name) })
+
+	return out, nil
 }
 
 // ── Devices ─────────────────────────────────────────────
