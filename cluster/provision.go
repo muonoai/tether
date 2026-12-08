@@ -33,6 +33,8 @@ const (
 //     minute duplicate window.
 //   - TETHER_CTL_<CELL>: subjects "ctl.>", file storage, MaxAge 1 hour.
 //   - tether-sessions-<cell>: history 1, limit markers, LimitMarkerTTL 1 minute.
+//   - tether-sessions-<cell>-<n>-<i>, i from 0 to n-1, when
+//     cfg.SessionShards (n) is above 1: the same, once per shard.
 //   - tether-retained-<cell>: limit markers, LimitMarkerTTL 1 minute.
 //   - tether-members-<cell>: history 1.
 //   - tether-load-<cell>: history 1, limit markers, LimitMarkerTTL 1 minute.
@@ -144,6 +146,17 @@ func Provision(ctx context.Context, c *Conn, cfg Config, maxSessionExpiry time.D
 			Replicas:    replicas,
 			TTL:         cursorsMaxAge(maxSessionExpiry),
 		},
+	}
+
+	// The shards of a sharded sessions bucket are the sessions bucket again,
+	// n times (Config.SessionShards).
+	if n := cfg.SessionShards; n > 1 {
+		for i := range n {
+			shard := buckets[0]
+			shard.Bucket = cfg.ShardBucket(n, i)
+			shard.Description = fmt.Sprintf("tether session ownership and state, shard %d of %d", i, n)
+			buckets = append(buckets, shard)
+		}
 	}
 
 	for i := range buckets {

@@ -45,8 +45,12 @@ const capSplitSessions = "split_sessions"
 // checkpoint into a session record that names one (checkpoints.go).
 const capCursorCheckpoints = "cursor_checkpoints"
 
+// capSessionShards is the capability of a node that reads a sharded
+// sessions bucket and the forward records a move leaves (sessions_shards.go).
+const capSessionShards = "session_shards"
+
 // nodeCaps is what this release puts in its heartbeat's caps.
-var nodeCaps = []string{capSplitSessions, capCursorCheckpoints}
+var nodeCaps = []string{capSplitSessions, capCursorCheckpoints, capSessionShards}
 
 // heartbeat is the value of a node's key in the members bucket. Caps lists
 // what the node's release can read that an older one cannot; a release from
@@ -61,6 +65,9 @@ type heartbeat struct {
 	// does not know them reads past them.
 	Addr    string   `json:"addr,omitempty"`
 	Tenants []string `json:"tenants,omitempty"`
+	// Shards is the shard count of the cell's session layout the node has
+	// seen and watches (Sessions.StartShards), 0 before it has seen one.
+	Shards int `json:"shards,omitempty"`
 }
 
 // has reports whether the heartbeat lists capability.
@@ -90,6 +97,8 @@ type peerState struct {
 	// brings a new slice.
 	addr    string
 	tenants []string
+	// shards is heartbeat.Shards.
+	shards int
 }
 
 const (
@@ -140,6 +149,7 @@ type Members struct {
 	onPeerDead func(nodeID string)
 	startedAt  time.Time
 	seq        uint64
+	shards     int // reported in each heartbeat (seeShards)
 	lastRenew  time.Time
 	fenced     bool
 	failing    bool // the last renew failed (for logging)
@@ -480,6 +490,39 @@ func (m *Members) allHave(capability string) bool {
 	return true
 }
 
+// seeShards makes the node's heartbeats report that it has seen, and
+// watches, a session layout of n shards (heartbeat.Shards). It is never
+// taken back: the report promises the node creates no session outside the
+// shards from now on. The next heartbeat carries it.
+func (m *Members) seeShards(n int) {
+	m.mu.Lock()
+	m.shards = max(m.shards, n)
+	m.mu.Unlock()
+}
+
+// allSeeShards reports whether every node of the cell has seen the session
+// layout of n shards, as far as this node can tell: it is running and not
+// fenced, it reported n itself (seeShards), and every peer it has not
+// declared dead reported n in its last heartbeat. Only then may a node
+// create a session in a shard: no live node creates one in the old bucket
+// any more.
+func (m *Members) allSeeShards(n int) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	if m.state != stateRunning || m.fenced || m.shards != n {
+		return false
+	}
+
+	for _, p := range m.peers {
+		if !p.dead && p.shards != n {
+			return false
+		}
+	}
+
+	return true
+}
+
 // liveLocked is the sorted live set without exclude.
 func (m *Members) liveLocked(exclude string) []string {
 	if m.fenced {
@@ -524,7 +567,7 @@ func (m *Members) renew(ctx context.Context) error {
 	m.seq++
 	hb := heartbeat{
 		NodeID: m.cfg.NodeID, StartedAt: m.startedAt, Seq: m.seq, Caps: nodeCaps,
-		Addr: m.cfg.Advertise, Tenants: m.cfg.PinnedTenants,
+		Addr: m.cfg.Advertise, Tenants: m.cfg.PinnedTenants, Shards: m.shards,
 	}
 	m.mu.Unlock()
 
@@ -890,7 +933,7 @@ func (m *Members) observe(e jetstream.KeyValueEntry) {
 	if !ok {
 		m.peers[id] = &peerState{
 			lastSeen: now, startedAt: hb.StartedAt, rev: e.Revision(), split: split, caps: hb.Caps,
-			addr: hb.Addr, tenants: hb.Tenants,
+			addr: hb.Addr, tenants: hb.Tenants, shards: hb.Shards,
 		}
 
 		m.logger.Info("peer seen", "peer", id)
@@ -926,6 +969,7 @@ func (m *Members) observe(e jetstream.KeyValueEntry) {
 	p.caps = hb.Caps
 	p.addr = hb.Addr
 	p.tenants = hb.Tenants
+	p.shards = hb.Shards
 }
 
 // warnOldLocked logs, on a node configured for the split session layout,

@@ -184,6 +184,12 @@ tether:
   #                             # checkpoint a second instead, and whoever takes such a
   #                             # session over folds it in. Waits while a live node runs
   #                             # an older release, which would only replay more
+  #   session_shards: 0         # spread the cell's sessions over this many buckets
+  #                             # (0 and 1 keep one, at most 64), so session writes
+  #                             # are not bound by one stream. The first node with it
+  #                             # writes the cell's layout once every live node can
+  #                             # read shards; sessions move to their shard on their
+  #                             # next connect. One way: no older release after that
   #
   #   # Large-tenant pinning. A node that lists tenants serves only them while
   #   # any node of their set is up; the other tenants go to the nodes that

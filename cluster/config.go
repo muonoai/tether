@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -129,6 +130,17 @@ type Config struct {
 	// Members the node starts following only while every live node can
 	// read them (Checkpoints.Gate).
 	CursorCheckpoints bool `yaml:"cursor_checkpoints" json:"cursor_checkpoints"`
+	// SessionShards spreads the cell's sessions over this many buckets
+	// (ShardBucket), each its own stream with its own leader, so session
+	// writes are not bounded by one stream's compare-and-set rate. 0 and 1
+	// keep the single sessions bucket. The cell settles it once: a node
+	// configured above 1 writes the cell's layout when every live node can
+	// read shards, and from then on every node follows the layout, whatever
+	// its own setting (Sessions.StartShards). Sessions already in the single
+	// bucket move to their shard when they are next acquired. There is no
+	// way back to a release that cannot read shards once the layout is
+	// written. At most MaxSessionShards.
+	SessionShards int `yaml:"session_shards" json:"session_shards"`
 	// PinnedTenants reserves this node for the tenants it lists, by Tether
 	// tenant ID: a large tenant gets a set of nodes of its own, the nodes
 	// that list it. Its clients belong on that set, so only those nodes run
@@ -266,6 +278,10 @@ func (c Config) Validate() error {
 
 	if c.LogMaxAge < 0 {
 		return fmt.Errorf("cluster: log_max_age %s must not be negative", c.LogMaxAge)
+	}
+
+	if c.SessionShards < 0 || c.SessionShards > MaxSessionShards {
+		return fmt.Errorf("cluster: session_shards %d must be 0 to %d", c.SessionShards, MaxSessionShards)
 	}
 
 	if c.LogMaxAge > 0 && c.LogMaxAge < logDuplicateWindow {
@@ -446,6 +462,12 @@ func (c Config) ControlStream() string { return "TETHER_CTL_" + strings.ToUpper(
 
 // SessionsBucket is the KV bucket of session ownership and state.
 func (c Config) SessionsBucket() string { return "tether-sessions-" + strings.ToLower(c.Cell) }
+
+// ShardBucket is shard i of a sessions bucket split into n shards
+// (Config.SessionShards).
+func (c Config) ShardBucket(n, i int) string {
+	return c.SessionsBucket() + "-" + strconv.Itoa(n) + "-" + strconv.Itoa(i)
+}
 
 // RetainedBucket is the KV bucket of retained messages.
 func (c Config) RetainedBucket() string { return "tether-retained-" + strings.ToLower(c.Cell) }

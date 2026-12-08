@@ -70,11 +70,19 @@ func startCellConns(t *testing.T, nodes int) ([]*Conn, Config) {
 // in them, a node's first write through a server the interest has not
 // reached gets no responders.
 func cellSubjects(cfg Config) []string {
-	return []string{
+	out := []string{
 		"d.x", "ctl.x",
 		"$KV." + cfg.SessionsBucket() + ".x", "$KV." + cfg.RetainedBucket() + ".x", "$KV." + cfg.MembersBucket() + ".x",
 		"$KV." + cfg.LoadBucket() + ".x", "$KV." + cfg.CursorsBucket() + ".x",
 	}
+
+	if n := cfg.SessionShards; n > 1 {
+		for i := range n {
+			out = append(out, "$KV."+cfg.ShardBucket(n, i)+".x")
+		}
+	}
+
+	return out
 }
 
 func startRetained(t *testing.T, nodes int) []*Retained {
