@@ -25,6 +25,16 @@ type importRetainedRequest struct {
 	Messages []broker.ReleasedRetained `json:"messages"`
 }
 
+// placementBody is the answer of GET /v1/placement: the cell of the node
+// that answered.
+type placementBody struct {
+	// Enabled is false on a deployment of one cell, where Cell and
+	// DefaultCell are empty.
+	Enabled     bool   `json:"enabled"`
+	Cell        string `json:"cell,omitempty"`
+	DefaultCell string `json:"default_cell,omitempty"`
+}
+
 // importBody is the answer of an import.
 type importBody struct {
 	Imported int    `json:"imported"`
@@ -39,11 +49,21 @@ func (a *API) registerRelease(r forge.Router) error {
 	g := r.Group("/v1/tenants/:tenantId", forge.WithGroupTags("cells"))
 
 	return errors.Join(
+		r.GET("/v1/placement", a.placement, forge.WithName("getPlacement"), forge.WithTags("cells"),
+			forge.WithSummary("The cell of the node that answers, and the deployment's default cell")),
 		g.POST("/release", audited(a, tenantReleased, a.releaseTenant), forge.WithName("releaseTenant"),
 			forge.WithSummary("Drop what a moved tenant left in this node's cell, returning its retained messages")),
 		g.POST("/retained/import", audited(a, retainedImported, a.importRetained), forge.WithName("importRetained"),
 			forge.WithSummary("Retain a released tenant's messages in its new cell, keeping newer ones")),
 	)
+}
+
+// placement tells a caller which cell it reached, so a tool moving a tenant
+// can check it is talking to the cell it means before it releases anything.
+func (a *API) placement(_ forge.Context, _ *empty) (*placementBody, error) {
+	c, def, ok := a.Broker.NodeCell()
+
+	return &placementBody{Enabled: ok, Cell: c, DefaultCell: def}, nil
 }
 
 // releaseTenant runs on a node of the cell the tenant left. The tenant is

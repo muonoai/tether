@@ -40,6 +40,7 @@ All under `/v1/tenants`, except the cell registry under `/v1/cells`. Lists are `
 | `PUT /:tenantId/cell` | body `{cell}`; 200 with the tenant. `service.Tenants.Place` (unregistered cell 400) and then `Broker.UpdateTenant`, so a node outside the new cell disconnects the tenant's clients with 0x9D server moved. |
 | `POST /:tenantId/release` | on a node of the cell the tenant left: `Broker.ReleaseTenant` with the tenant as stored. 200 `{sessions, retained: [{topic, payload, qos}], log_purged, error?}`: `error` is set (and logged) when a step failed, and running it again finishes. 409 while the tenant lives in this node's cell or placement is off; 503 while the broker is stopped. Mounted with Cells. |
 | `POST /:tenantId/retained/import` | on a node of the tenant's new cell: body `{messages: [...]}`, the `retained` a release returned. 200 `{imported, error?}` (`Broker.ImportRetained`: a topic already retained here is kept as it is). 409 when the tenant lives in another cell. Mounted with Cells. |
+| `GET /v1/placement` | 200 `{enabled, cell?, default_cell?}`: the cell of the node that answers (`Broker.NodeCell`), `{enabled: false}` without placement. `tether move-tenant` asks it on both nodes before it changes anything. Mounted with Cells. |
 | `POST /v1/cells` | body `{name, server_reference, address}`; 201 with the cell. Bad name or field 400, a registered name 409. |
 | `GET /v1/cells`, `GET /v1/cells/:cell` | list (by name, not paged), get |
 | `PATCH /v1/cells/:cell` | body `{server_reference, address}`, absent fields untouched |
@@ -65,6 +66,8 @@ Three calls, in order:
 1. `PUT /v1/tenants/:tenantId/cell {cell}` on any node. The tenant's new cell is in the control plane. Nodes of the old cell disconnect its clients with 0x9D server moved and the new cell's Server Reference: at once on a node of the cell that took the call (its control bus), within `placement.sweep_interval` elsewhere. Every other cell redirects its CONNECTs (0x9C; 3.1.1 server unavailable).
 2. `POST /v1/tenants/:tenantId/release` on a node of the old cell. Its sessions (subscriptions, queued messages, held wills), retained messages and log entries there are deleted, and the retained messages come back in the answer.
 3. `POST /v1/tenants/:tenantId/retained/import {messages}` on a node of the new cell, with the answer's `retained`.
+
+The binary runs all three as one command, `tether move-tenant --from <old cell node> --to <new cell node> TENANT` (see `cmd/tether/llm.txt`).
 
 Sessions and queued messages do not move: clients start fresh sessions in the new cell (session present 0) and subscribe again, as the design has it for a move from one node to a cell. Until step 2 the old cell keeps the tenant's state, and a move back before then finds it there.
 

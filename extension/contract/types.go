@@ -41,8 +41,31 @@ type Tenant struct {
 	Name       string    `json:"name"`
 	Enabled    bool      `json:"enabled"`
 	Limits     Limits    `json:"limits"`
+	Cell       string    `json:"cell,omitempty"`
+	Hostname   string    `json:"hostname,omitempty"`
 	CreatedAt  time.Time `json:"createdAt"`
 	UpdatedAt  time.Time `json:"updatedAt"`
+}
+
+// Cell is a registered cell: one NATS cluster and its brokers, where the
+// tenants placed in it live.
+type Cell struct {
+	Name            string    `json:"name"`
+	ServerReference string    `json:"serverReference,omitempty"`
+	Address         string    `json:"address,omitempty"`
+	Self            bool      `json:"self"`
+	Default         bool      `json:"default"`
+	CreatedAt       time.Time `json:"createdAt"`
+	UpdatedAt       time.Time `json:"updatedAt"`
+}
+
+// Placement is the answering node's view of the deployment's cells:
+// Enabled false on a deployment of one cell, where every tenant is served
+// everywhere and Cell and DefaultCell are empty.
+type Placement struct {
+	Enabled     bool   `json:"enabled"`
+	Cell        string `json:"cell,omitempty"`
+	DefaultCell string `json:"defaultCell,omitempty"`
 }
 
 // Device is one MQTT client identity inside a tenant. It never carries the
@@ -242,6 +265,12 @@ type (
 		Items []Subscription `json:"items"`
 	}
 
+	// CellList is the answer of cells.list.
+	CellList struct {
+		Placement Placement `json:"placement"`
+		Items     []Cell    `json:"items"`
+	}
+
 	// NodeList is the answer of nodes.list. Clustered is false for a
 	// broker that runs alone, whose one row is named "single".
 	NodeList struct {
@@ -277,6 +306,13 @@ type CreateTenantInput struct {
 	ExternalID string `json:"externalId"`
 	Name       string `json:"name"`
 	Limits     Limits `json:"limits"`
+
+	// Cell is where the tenant lives, the default cell when empty.
+	Cell string `json:"cell"`
+
+	// Hostname is the TLS server name the tenant's clients connect with,
+	// for SNI routing to its cell. Optional, unique when set.
+	Hostname string `json:"hostname"`
 }
 
 // UpdateTenantInput is tenants.update. A field left out stays as it is; a
@@ -286,6 +322,65 @@ type UpdateTenantInput struct {
 	Name     *string `json:"name"`
 	Enabled  *bool   `json:"enabled"`
 	Limits   *Limits `json:"limits"`
+
+	// Hostname replaces the tenant's hostname ("" clears it). Moving the
+	// tenant to another cell is tenants.place.
+	Hostname *string `json:"hostname"`
+}
+
+// PlaceTenantInput is tenants.place.
+type PlaceTenantInput struct {
+	TenantID string `json:"tenantId"`
+	Cell     string `json:"cell"`
+}
+
+// ReleaseTenantInput is tenants.release. Cell is the cell the tenant left,
+// and the node answering must be one of its nodes: the dashboard cannot pick
+// which node serves it, so the operator names the cell they mean to empty.
+type ReleaseTenantInput struct {
+	TenantID string `json:"tenantId"`
+	Cell     string `json:"cell"`
+}
+
+// TenantRelease is what tenants.release took out of the answering node's
+// cell. Messages are the tenant's retained messages, deleted here: post
+// {"messages": [...]} as it is to POST /v1/tenants/{id}/retained/import on a
+// node of ToCell to retain them there. Error is set when a step failed and
+// the release has to run again (what was already taken is still listed).
+type TenantRelease struct {
+	TenantID  string                    `json:"tenantId"`
+	FromCell  string                    `json:"fromCell"`
+	ToCell    string                    `json:"toCell"`
+	Sessions  int                       `json:"sessions"`
+	LogPurged bool                      `json:"logPurged"`
+	Messages  []broker.ReleasedRetained `json:"messages"`
+	Error     string                    `json:"error,omitempty"`
+}
+
+// CellRef names a cell: cells.delete.
+type CellRef struct {
+	Name string `json:"name"`
+}
+
+// CellTenantsInput is cells.tenants.
+type CellTenantsInput struct {
+	Name   string `json:"name"`
+	Limit  int    `json:"limit"`
+	Offset int    `json:"offset"`
+}
+
+// CreateCellInput is cells.create.
+type CreateCellInput struct {
+	Name            string `json:"name"`
+	ServerReference string `json:"serverReference"`
+	Address         string `json:"address"`
+}
+
+// UpdateCellInput is cells.update. A field left out stays as it is.
+type UpdateCellInput struct {
+	Name            string  `json:"name"`
+	ServerReference *string `json:"serverReference"`
+	Address         *string `json:"address"`
 }
 
 // DeviceListInput is devices.list.
@@ -440,6 +535,8 @@ func fromTenant(t *tenant.Tenant) Tenant {
 		Name:       t.Name,
 		Enabled:    t.Enabled,
 		Limits:     fromLimits(t.Limits),
+		Cell:       t.Cell,
+		Hostname:   t.Hostname,
 		CreatedAt:  t.CreatedAt,
 		UpdatedAt:  t.UpdatedAt,
 	}

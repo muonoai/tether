@@ -103,7 +103,7 @@ If you sell a connected product, sooner or later one broker carries traffic for 
 | Sessions that survive a restart | Subscriptions, in-flight messages and retained messages persist in Badger on one node, or in NATS JetStream across a cell |
 | More than one node | A cell of nodes over NATS JetStream: a client connects to any node, a node that dies has its sessions taken over and its wills published |
 | Devices without MQTT | `POST /tether/v1/publish` with HTTP Basic auth, behind the same grants and rate limit |
-| An admin API and a dashboard | A REST admin API for tenants, devices, roles, live clients, sessions and retained messages, and 24 [Forge dashboard](https://github.com/xraph/forge-dashboard) intents |
+| An admin API and a dashboard | A REST admin API for tenants, devices, roles, live clients, sessions and retained messages, and 36 [Forge dashboard](https://github.com/xraph/forge-dashboard) intents |
 | Billing and an audit trail | Per-tenant usage metered to [Ledger](https://github.com/xraph/ledger), CONNECTs refused for a tenant whose plan doesn't cover it, and connections and admin changes recorded in [Chronicle](https://github.com/xraph/chronicle) |
 | Metrics | Connections, messages in and out, auth failures by reason and ACL denials by operation |
 
@@ -212,9 +212,9 @@ func main() {
 
 The grove database can be SQLite or PostgreSQL, and the extension picks the matching store from the driver name. It provides `*extension.Extension` to the container, and once it has started, `Broker()` and `Services()` hand you the broker and the services behind the REST API.
 
-For the [Forge dashboard](https://github.com/xraph/forge-dashboard), the extension registers a contract contributor with 24 intents covering tenants, devices, roles and their topic grants, live clients, sessions and retained messages. Add `dashboard.NewExtension()` from `github.com/xraph/forge/extensions/dashboard` to serve it. Every intent answers `UNAUTHENTICATED` unless the request carries a signed-in user, and the dashboard's auth is off by default, so out of the box you'll see Tether's pages and their refusal. Turn the dashboard's auth on, or pass `WithInsecureDashboard()` if only people you trust can reach it.
+For the [Forge dashboard](https://github.com/xraph/forge-dashboard), the extension registers a contract contributor with 36 intents covering tenants, devices, roles and their topic grants, live clients, sessions, subscriptions, retained messages, quotas, rates, the cell's nodes, and the cells tenants live in. Add `dashboard.NewExtension()` from `github.com/xraph/forge/extensions/dashboard` to serve it. Every intent answers `UNAUTHENTICATED` unless the request carries a signed-in user, and the dashboard's auth is off by default, so out of the box you'll see Tether's pages and their refusal. Turn the dashboard's auth on, or pass `WithInsecureDashboard()` if only people you trust can reach it.
 
-A signed-in user only sees their own tenant: the one their session's `tenant_id` claim names if your auth provider sets it, otherwise the org of the Forge scope your auth middleware puts on the request (Authsome does this for you). Asking for another tenant gets `PERMISSION_DENIED`, and a session that names no tenant is refused outright. If your dashboard users run the whole node, pass `WithDashboardOperators()` or set `dashboard_operators: true`, and every signed-in user can reach any tenant and create, change and delete tenants.
+A signed-in user only sees their own tenant: the one their session's `tenant_id` claim names if your auth provider sets it, otherwise the org of the Forge scope your auth middleware puts on the request (Authsome does this for you). Asking for another tenant gets `PERMISSION_DENIED`, and a session that names no tenant is refused outright. If your dashboard users run the whole node, pass `WithDashboardOperators()` or set `dashboard_operators: true`, and every signed-in user can reach any tenant, create, change and delete tenants, and manage the cells tenants live in.
 
 Metrics go through the app's `forge.Metrics` and scrape from `/_/metrics` as `forge_tether_connections`, `forge_tether_messages_in_total`, `forge_tether_messages_out_total`, `forge_tether_auth_failures_total{reason}` and `forge_tether_acl_denials_total{op}`. A node in a cell adds `forge_tether_cluster_fenced`, `forge_tether_log_append_seconds`, `forge_tether_cas_lost_total`, `forge_tether_replay_messages_total`, and for pinned tenants `forge_tether_pin_redirects_total`, `forge_tether_pin_strays_total` and `forge_tether_pin_moves_total`, and metering, entitlements and audit add theirs (see [Billing and audit](#billing-and-audit)). None of them carry a tenant label.
 
@@ -438,6 +438,16 @@ Moving a tenant is three calls:
 2. `POST /v1/tenants/{id}/release` on a node of the old cell. It deletes the tenant's sessions, retained messages and queued QoS 1 and 2 messages there, and answers with the retained messages.
 3. `POST /v1/tenants/{id}/retained/import` on a node of the new cell, with `{"messages": ...}` set to what the release returned. A topic that already has a retained message in the new cell keeps it.
 
+The binary runs all three for you:
+
+```sh
+TETHER_ADMIN_TOKEN=... tether move-tenant --from http://east-1:8080 --to http://west-1:8080 ttnt_01h455vb4pex5vsknk084sn02q
+```
+
+`--from` is any node of the cell the tenant is in and `--to` any node of the cell it's going to. It asks both nodes which cell they're in and checks the tenant before it changes anything, and `--dry-run` stops there. The retained messages wait in `./tether-move-<tenant>.json` between the release and the import, and the file goes away once they're in. If the import fails, the file stays, and `tether move-tenant --import-only --to http://west-1:8080 <tenant>` finishes the job. If anything else fails, run the same command again and it carries on from where it stopped.
+
+The dashboard contract covers the first two steps as `tenants.place` and `tenants.release`. The dashboard can't choose which node answers it, so `tenants.release` takes the cell you mean to empty and refuses unless the node that answers is in it. It hands back the retained messages, and you import them into the new cell with step 3.
+
 Sessions don't move. The tenant's clients start fresh sessions in the new cell and subscribe again, and whatever was queued for an offline session in the old cell is gone once you release it. Until you do, the old cell keeps all of it, so a move you take back before step 2 loses nothing.
 
 ## Billing and audit
@@ -594,7 +604,7 @@ Everything in [Why Tether?](#why-tether) works on one node and in a cell. What i
 - Moving a tenant's sessions between cells. A moved tenant's clients start fresh sessions in their new cell.
 - `max_sessions` across a cell. Connection and rate limits already cover the whole cell, but `max_sessions` still counts per node.
 - Per-tenant caps on retained messages and subscriptions. A tenant can hold as many of either as its devices' grants allow, bounded only by the packet and topic limits.
-- The dashboard pages for the cell. The contract already answers `nodes.list`, `rates.get` and `quotas.get`, but forge-dashboard's Tether plugin doesn't draw them yet.
+- The dashboard pages for the cell and for cells. The contract already answers `nodes.list`, `rates.get`, `quotas.get`, `cells.list` and `cells.tenants`, and takes `tenants.place` and `tenants.release`, but forge-dashboard's Tether plugin doesn't draw them yet.
 - Webhooks, outbound bridges and MQTT 5 re-authentication.
 - Rotating a tenant's CA. A tenant gets one CA, and nothing replaces it yet. Device certificates renew from the same CA.
 

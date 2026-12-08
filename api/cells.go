@@ -153,7 +153,7 @@ func (a *API) placeTenant(c forge.Context, req *placeTenantRequest) (*tenant.Ten
 		return nil, a.fail("place tenant", err)
 	}
 
-	a.Broker.UpdateTenant(placed)
+	a.Broker.UpdateTenant(a.Tenants.Effective(c.Context(), placed))
 
 	return placed, nil
 }

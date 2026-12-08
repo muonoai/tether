@@ -111,7 +111,7 @@ func TestTenantUserCannotReachAnotherTenant(t *testing.T) {
 	h.asAcmeMember()
 
 	intents := manifestIntents(t)
-	require.Len(t, intents, 29)
+	require.Len(t, intents, 36)
 
 	for _, in := range intents {
 		out, err := h.dispatch(dashcontract.Kind(in.kind), in.name, f.aimedAt())

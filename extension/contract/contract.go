@@ -117,6 +117,8 @@ func Register(disp *dispatcher.Dispatcher, reg dashcontract.Registry, wreg dashc
 		dispatcher.RegisterQuery(disp, ContributorName, "quotas.get", 1, scoped(g, quotasGetHandler(sp)), opts...),
 		dispatcher.RegisterQuery(disp, ContributorName, "rates.get", 1, ratesGetHandler(g), opts...),
 		dispatcher.RegisterQuery(disp, ContributorName, "nodes.list", 1, operatorOnly(g, "the node list", nodesListHandler(sp)), opts...),
+		dispatcher.RegisterQuery(disp, ContributorName, "cells.list", 1, operatorOnly(g, manageCells, cellsListHandler(sp)), opts...),
+		dispatcher.RegisterQuery(disp, ContributorName, "cells.tenants", 1, operatorOnly(g, manageCells, cellsTenantsHandler(sp)), opts...),
 
 		// Commands. Tenants are the operators' to create, change and delete.
 		// Every command is audited once it ran (audit.go).
@@ -134,5 +136,12 @@ func Register(disp *dispatcher.Dispatcher, reg dashcontract.Registry, wreg dashc
 		dispatcher.RegisterCommand(disp, ContributorName, "clients.kick", 1, scoped(g, audited(sp, clientKicked, clientsKickHandler(sp))), opts...),
 		dispatcher.RegisterCommand(disp, ContributorName, "sessions.delete", 1, scoped(g, audited(sp, sessionDeleted, sessionsDeleteHandler(sp))), opts...),
 		dispatcher.RegisterCommand(disp, ContributorName, "retained.delete", 1, scoped(g, audited(sp, retainedDeleted, retainedDeleteHandler(sp))), opts...),
+
+		// Cells, and where each tenant lives. Operators only.
+		dispatcher.RegisterCommand(disp, ContributorName, "cells.create", 1, operatorOnly(g, manageCells, audited(sp, cellCreated, cellsCreateHandler(sp))), opts...),
+		dispatcher.RegisterCommand(disp, ContributorName, "cells.update", 1, operatorOnly(g, manageCells, audited(sp, cellUpdated, cellsUpdateHandler(sp))), opts...),
+		dispatcher.RegisterCommand(disp, ContributorName, "cells.delete", 1, operatorOnly(g, manageCells, audited(sp, cellDeleted, cellsDeleteHandler(sp))), opts...),
+		dispatcher.RegisterCommand(disp, ContributorName, "tenants.place", 1, operatorOnly(g, manageCells, scoped(g, audited(sp, tenantPlaced, tenantsPlaceHandler(sp)))), opts...),
+		dispatcher.RegisterCommand(disp, ContributorName, "tenants.release", 1, operatorOnly(g, manageCells, scoped(g, audited(sp, tenantReleased, tenantsReleaseHandler(sp)))), opts...),
 	)
 }

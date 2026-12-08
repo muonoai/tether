@@ -88,6 +88,17 @@ func (b *Broker) HomeCell(t *tenant.Tenant) (string, bool) {
 	return home, !away
 }
 
+// NodeCell returns this node's cell (name) and the deployment's default
+// cell, and false without Deps.Placement (one cell serves every tenant).
+func (b *Broker) NodeCell() (name, defaultCell string, ok bool) {
+	p := b.deps.Placement
+	if p == nil {
+		return "", "", false
+	}
+
+	return p.Cell, p.DefaultCell, true
+}
+
 // serverReference is the Server Reference of cell name, or "" when there is
 // no directory, the cell is not registered or the lookup failed (logged at
 // Warn: the client is still redirected, without a reference).
