@@ -79,6 +79,19 @@ func (e *memberEvents) deadEvents(id string) []deadEvent {
 	return out
 }
 
+// deadEventsSince is deadEvents limited to those at or after since.
+func (e *memberEvents) deadEventsSince(id string, since time.Time) []deadEvent {
+	var out []deadEvent
+
+	for _, d := range e.deadEvents(id) {
+		if !d.at.Before(since) {
+			out = append(out, d)
+		}
+	}
+
+	return out
+}
+
 // memberCell is a three-server cell whose buckets exist.
 type memberCell struct {
 	urls []string
@@ -228,11 +241,18 @@ func TestPeerDeadAfterLease(t *testing.T) {
 
 	b.m.Stop()
 
+	// Under a loaded machine A can miss B's heartbeats while the cell forms,
+	// declare it dead and see it come back before Stop. That is a different
+	// death; this test times the one Stop causes.
+	if early := a.ev.deadEvents("n2"); len(early) > 0 {
+		t.Logf("n2 was declared dead %d times before Stop", len(early))
+	}
+
 	eventually(t, testDeadAfter+3*time.Second, "OnPeerDead(n2)", func() bool {
-		return len(a.ev.deadEvents("n2")) > 0
+		return len(a.ev.deadEventsSince("n2", stopped)) > 0
 	})
 
-	got := a.ev.deadEvents("n2")[0].at.Sub(stopped)
+	got := a.ev.deadEventsSince("n2", stopped)[0].at.Sub(stopped)
 
 	// Never before the lease; the margin is fixed at 2 s on top. B's last
 	// heartbeat landed up to one heartbeat before Stop, so allow that and a
