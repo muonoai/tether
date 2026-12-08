@@ -2001,8 +2001,8 @@ func (n *clusterNode) verifyOwner(nsID, tenantID, clientID string) {
 	}
 }
 
-// startSessions starts the owned-keys watch and the flusher. Called once,
-// from Start.
+// startSessions starts the session layout, the owned-keys watch and the
+// flusher. Called once, from Start.
 func (b *Broker) startSessions() error {
 	n := b.cluster
 
@@ -2014,6 +2014,16 @@ func (b *Broker) startSessions() error {
 	n.quit = make(chan struct{})
 	n.inc = time.Now().UnixNano()
 
+	// The cell's session layout first: with a sharded bucket the owned
+	// watch covers the shards from its start.
+	stopShards, err := n.Sessions.StartShards(ctx)
+	if err != nil {
+		timer.Stop()
+		cancel()
+
+		return fmt.Errorf("tether/broker: read the session layout: %w", err)
+	}
+
 	stop, err := n.Sessions.WatchOwned(ctx, n.Config.NodeID, n.onOwnedLost)
 	if !timer.Stop() && err == nil {
 		stop()
@@ -2021,6 +2031,7 @@ func (b *Broker) startSessions() error {
 	}
 
 	if err != nil {
+		stopShards()
 		cancel()
 
 		return fmt.Errorf("tether/broker: watch owned sessions: %w", err)
@@ -2028,6 +2039,7 @@ func (b *Broker) startSessions() error {
 
 	n.watchStop = func() {
 		stop()
+		stopShards()
 		cancel()
 	}
 	n.flushStop, n.flushDone = make(chan struct{}), make(chan struct{})
