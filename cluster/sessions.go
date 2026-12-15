@@ -84,6 +84,11 @@ type SessionRecord struct {
 	// still counts on its own, and the owner writes it every 10 minutes, so a
 	// reader that cannot resolve the checkpoint only replays more.
 	Follow *FollowRecord `json:"follow,omitempty"`
+	// Moved marks a forward record: the session is moving from the old
+	// bucket to its shard (sessions_shards.go), and Owner and Epoch are the
+	// node moving it and the epoch it will have there. Only the old bucket
+	// holds one. Sessions never returns a record with Moved set.
+	Moved bool `json:"moved,omitempty"`
 }
 
 // SubRecord is one subscription of a session.
@@ -126,7 +131,9 @@ type OutRecord struct {
 // layout (Config.SplitSessions, sessions_layout.go) a session's state lives
 // on a second key next to it, whose writes are fenced on the session key's
 // revision instead; a revision Sessions takes or returns is always the
-// session key's.
+// session key's. With a sharded bucket (Config.SessionShards,
+// sessions_shards.go) a session lives in one of several buckets, and a
+// revision also names its bucket in its top bits: treat revisions as opaque.
 //
 // A write that loses returns an error wrapping ErrLostCAS. The caller decides
 // what that means: for a node it usually means another node took the session
@@ -149,8 +156,16 @@ type OutRecord struct {
 // It is safe for concurrent use.
 type Sessions struct {
 	c      *Conn
+	cfg    Config
 	bucket string
 	h      atomic.Pointer[sessionHandles]
+
+	// shards is the cell's sharded layout once this node has seen it, nil
+	// before (sessions_shards.go). smu orders adopting it against WatchOwned
+	// registering in regs.
+	shards atomic.Pointer[shardSet]
+	smu    sync.Mutex
+	regs   []*ownedReg
 
 	keys keyedMutex
 
@@ -158,8 +173,9 @@ type Sessions struct {
 	// allows it (splitNow).
 	split bool
 
-	// gate is the Members whose allRead the split layout waits for, nil for
-	// none (GateSplit).
+	// gate is the Members whose allRead the split layout waits for, and
+	// whose shard reports a sharded layout waits for, nil for none
+	// (GateSplit).
 	gate atomic.Pointer[Members]
 
 	wmu      sync.Mutex
@@ -186,8 +202,9 @@ func (s *Sessions) OnLostCAS(fn func()) {
 	s.onLostCAS.Store(&fn)
 }
 
-// sessionHandles is what Sessions looks up once per process.
+// sessionHandles is what Sessions looks up once per process, per bucket.
 type sessionHandles struct {
+	loc    int // 0 for the old bucket, 1 + i for shard i (tagRev)
 	kv     jetstream.KeyValue
 	prefix string // "$KV.<bucket>.", the subject of a key's messages
 	getMsg string // the stream's MSG.GET API subject
@@ -196,7 +213,7 @@ type sessionHandles struct {
 // NewSessions returns the session store of the cell cfg describes, over c. The
 // bucket must exist: call Provision first.
 func NewSessions(c *Conn, cfg Config) *Sessions {
-	return &Sessions{c: c, bucket: cfg.SessionsBucket(), split: cfg.SplitSessions}
+	return &Sessions{c: c, cfg: cfg, bucket: cfg.SessionsBucket(), split: cfg.SplitSessions}
 }
 
 // GateSplit makes the split layout (Config.SplitSessions) wait for m: a
@@ -205,6 +222,12 @@ func NewSessions(c *Conn, cfg Config) *Sessions {
 // layout. Otherwise it goes out whole, which every release reads. The broker
 // calls it with the cell's Members. Without a gate the split layout follows
 // Config.SplitSessions alone. Each write decides once, as it starts.
+//
+// m gates a sharded bucket too (Config.SessionShards): the layout is written
+// only while every live node lists capSessionShards, this node reports the
+// layout in m's heartbeats once it has seen it, and a session goes into a
+// shard only once every live node reports it (sessions_shards.go). Without a
+// gate those wait for nothing.
 func (s *Sessions) GateSplit(m *Members) {
 	s.gate.Store(m)
 }
@@ -220,11 +243,24 @@ func (s *Sessions) splitNow() bool {
 	return m == nil || m.allRead()
 }
 
+// handles returns the handles of the old bucket, Config.SessionsBucket.
 func (s *Sessions) handles(ctx context.Context) (*sessionHandles, error) {
 	if h := s.h.Load(); h != nil {
 		return h, nil
 	}
 
+	h, err := s.open(ctx, s.bucket, 0)
+	if err != nil {
+		return nil, err
+	}
+
+	s.h.CompareAndSwap(nil, h)
+
+	return s.h.Load(), nil
+}
+
+// open looks up bucket, which is at loc.
+func (s *Sessions) open(ctx context.Context, bucket string, loc int) (*sessionHandles, error) {
 	// Opening the bucket reads its stream's info, which goes unanswered
 	// while the stream elects a leader: sent again (retryUnanswered).
 	var kv jetstream.KeyValue
@@ -232,22 +268,20 @@ func (s *Sessions) handles(ctx context.Context) (*sessionHandles, error) {
 	err := retryUnanswered(ctx, func(actx context.Context) error {
 		var oerr error
 
-		kv, oerr = s.c.js.KeyValue(actx, s.bucket)
+		kv, oerr = s.c.js.KeyValue(actx, bucket)
 
 		return oerr
 	})
 	if err != nil {
-		return nil, s.wrapErr("open sessions bucket", err)
+		return nil, s.wrapErr("open sessions bucket "+bucket, err)
 	}
 
-	h := &sessionHandles{
+	return &sessionHandles{
+		loc:    loc,
 		kv:     kv,
-		prefix: "$KV." + s.bucket + ".",
-		getMsg: "$JS.API.STREAM.MSG.GET.KV_" + s.bucket,
-	}
-	s.h.CompareAndSwap(nil, h)
-
-	return s.h.Load(), nil
+		prefix: "$KV." + bucket + ".",
+		getMsg: "$JS.API.STREAM.MSG.GET.KV_" + bucket,
+	}, nil
 }
 
 // sessionKey checks the tenant and client ID and returns the bucket key. It
@@ -477,7 +511,7 @@ func (s *Sessions) write(ctx context.Context, h *sessionHandles, key string, rec
 		return 0, fmt.Errorf("cluster: encode session record: %w", err)
 	}
 
-	ws := s.watcherSnapshot()
+	ws := s.watcherSnapshot(h.loc)
 	for _, w := range ws {
 		w.begin(key)
 	}
@@ -543,11 +577,6 @@ func (s *Sessions) AcquireWith(ctx context.Context, tenant, clientID, nodeID str
 	ctx, cancel := opContext(ctx)
 	defer cancel()
 
-	h, err := s.handles(ctx)
-	if err != nil {
-		return nil, nil, 0, err
-	}
-
 	unlock, err := s.keys.lock(ctx, key)
 	if err != nil {
 		return nil, nil, 0, s.wrapErr("acquire session", err)
@@ -559,10 +588,22 @@ func (s *Sessions) AcquireWith(ctx context.Context, tenant, clientID, nodeID str
 		firstErr error
 	)
 
-	for attempt := 0; ; attempt++ {
-		cur, st, rerr := s.readSession(ctx, h, key)
+	for attempt := 0; ; {
+		h, cur, st, rerr := s.find(ctx, key, true)
 		if rerr != nil {
 			return nil, nil, 0, rerr
+		}
+
+		ss := s.shards.Load()
+
+		// A new session goes into a shard only once no node creates one in
+		// the old bucket any more.
+		if ss != nil && h.loc > 0 && cur.state != stateLive && !s.allSee(ss) {
+			if werr := s.waitAllSee(ctx, ss); werr != nil {
+				return nil, nil, 0, werr
+			}
+
+			continue
 		}
 
 		if attempt == 0 && s.afterRead != nil {
@@ -573,12 +614,23 @@ func (s *Sessions) AcquireWith(ctx context.Context, tenant, clientID, nodeID str
 			return nil, nil, 0, firstErr
 		}
 
+		attempt++
+
+		if ss != nil && h.loc == 0 && cur.state == stateLive && s.allSee(ss) {
+			moved, from, movedRev, merr := s.move(ctx, h, key, nodeID, cur, st, build)
+			if merr != nil {
+				return nil, nil, 0, s.wrapErr("acquire session", merr)
+			}
+
+			return moved, from, tagRev(1+shardOf(key, ss.n), movedRev), nil
+		}
+
 		split := s.splitNow()
 
 		next, newRev, werr := s.takeOver(ctx, h, key, nodeID, cur, split, build)
 		if werr == nil {
 			if cur.state != stateLive {
-				return next, nil, newRev, nil
+				return next, nil, tagRev(h.loc, newRev), nil
 			}
 
 			prev = cur.rec
@@ -591,10 +643,10 @@ func (s *Sessions) AcquireWith(ctx context.Context, tenant, clientID, nodeID str
 				next, prev = s.finalState(ctx, h, key, nodeID, cur, st, next, build)
 			}
 
-			return next, prev, newRev, nil
+			return next, prev, tagRev(h.loc, newRev), nil
 		}
 
-		if !isLostCAS(werr) || cur.state == stateLive || attempt > 0 {
+		if !isLostCAS(werr) || cur.state == stateLive || attempt > 1 {
 			return nil, nil, 0, s.wrapErr("acquire session", werr)
 		}
 
@@ -803,14 +855,16 @@ func (s *Sessions) cas(ctx context.Context, op, tenant, clientID string, rev uin
 		return 0, err
 	}
 
-	if rec == nil || rev == 0 {
+	loc, raw := untagRev(rev)
+
+	if rec == nil || raw == 0 {
 		return 0, fmt.Errorf("cluster: %s: needs a record and a revision: %w", op, tether.ErrInvalidInput)
 	}
 
 	ctx, cancel := opContext(ctx)
 	defer cancel()
 
-	h, err := s.handles(ctx)
+	h, err := s.handlesAt(ctx, loc)
 	if err != nil {
 		return 0, err
 	}
@@ -827,13 +881,13 @@ func (s *Sessions) cas(ctx context.Context, op, tenant, clientID string, rev uin
 
 	switch {
 	case !s.splitNow():
-		newRev, err = s.writeWhole(ctx, h, key, rec, rev, ttl)
+		newRev, err = s.writeWhole(ctx, h, key, rec, raw, ttl)
 		stateRev = 0
 	case stateOnly && rec.StateRev > 0:
-		newRev, err = rev, s.putState(ctx, h, key, stateOf(rec), rev, 0)
+		newRev, err = raw, s.putState(ctx, h, key, stateOf(rec), raw, 0)
 	default:
-		newRev, err = s.writeSplit(ctx, h, key, rec, rev, ttl)
-		stateRev = rev
+		newRev, err = s.writeSplit(ctx, h, key, rec, raw, ttl)
+		stateRev = raw
 	}
 
 	if err != nil {
@@ -842,7 +896,7 @@ func (s *Sessions) cas(ctx context.Context, op, tenant, clientID string, rev uin
 
 	rec.StateRev = stateRev
 
-	return newRev, nil
+	return tagRev(loc, newRev), nil
 }
 
 // Delete removes the session's key if it is still at revision rev. It leaves a
@@ -855,14 +909,15 @@ func (s *Sessions) Delete(ctx context.Context, tenant, clientID string, rev uint
 		return err
 	}
 
-	if rev == 0 {
+	loc, raw := untagRev(rev)
+	if raw == 0 {
 		return fmt.Errorf("cluster: delete session: needs a revision: %w", tether.ErrInvalidInput)
 	}
 
 	ctx, cancel := opContext(ctx)
 	defer cancel()
 
-	h, err := s.handles(ctx)
+	h, err := s.handlesAt(ctx, loc)
 	if err != nil {
 		return err
 	}
@@ -873,11 +928,21 @@ func (s *Sessions) Delete(ctx context.Context, tenant, clientID string, rev uint
 	}
 	defer unlock()
 
-	if serr := s.deleteState(ctx, h, key, rev); serr != nil {
-		return serr
+	if err = s.remove(ctx, h, key, raw); err != nil {
+		return s.wrapErr("delete session", err)
 	}
 
-	ws := s.watcherSnapshot()
+	return nil
+}
+
+// remove is Delete of key at revision rev in the bucket of h, for a caller
+// that holds key's lock. Its errors are not wrapped.
+func (s *Sessions) remove(ctx context.Context, h *sessionHandles, key string, rev uint64) error {
+	if err := s.deleteState(ctx, h, key, rev); err != nil {
+		return err
+	}
+
+	ws := s.watcherSnapshot(h.loc)
 	for _, w := range ws {
 		w.begin(key)
 	}
@@ -892,15 +957,11 @@ func (s *Sessions) Delete(ctx context.Context, tenant, clientID string, rev uint
 		w.end(key, markerRev, nil, true, err == nil)
 	}
 
-	if err != nil {
-		return s.wrapErr("delete session", err)
-	}
-
-	return nil
+	return err
 }
 
 // deleteState purges the state key of a split record at revision rev, before
-// Delete purges the record. A key at another revision is left to fail
+// Delete purges the record. A failed purge is returned unwrapped. A key at another revision is left to fail
 // Delete's purge as a lost CAS, and one whose record does not decode is
 // deleted as it is.
 func (s *Sessions) deleteState(ctx context.Context, h *sessionHandles, key string, rev uint64) error {
@@ -918,11 +979,7 @@ func (s *Sessions) deleteState(ctx context.Context, h *sessionHandles, key strin
 		return nil
 	}
 
-	if err = s.purgeState(ctx, h, key, rev); err != nil {
-		return s.wrapErr("delete session", err)
-	}
-
-	return nil
+	return s.purgeState(ctx, h, key, rev)
 }
 
 // Get returns the session on a key, with its state in either layout, and the
@@ -937,12 +994,7 @@ func (s *Sessions) Get(ctx context.Context, tenant, clientID string) (*SessionRe
 	ctx, cancel := opContext(ctx)
 	defer cancel()
 
-	h, err := s.handles(ctx)
-	if err != nil {
-		return nil, 0, err
-	}
-
-	cur, _, err := s.readSession(ctx, h, key)
+	h, cur, _, err := s.find(ctx, key, false)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -951,7 +1003,7 @@ func (s *Sessions) Get(ctx context.Context, tenant, clientID string) (*SessionRe
 		return nil, 0, fmt.Errorf("cluster: get session %q of tenant %q: %w", clientID, tenant, tether.ErrNotFound)
 	}
 
-	return cur.rec, cur.rev, nil
+	return cur.rec, tagRev(h.loc, cur.rev), nil
 }
 
 // SessionEntry is one session Entries or OwnedBy found: the tenant and client
@@ -1023,12 +1075,90 @@ func (s *Sessions) OwnedBy(ctx context.Context, nodeIDs ...string) ([]SessionEnt
 // scan reads the session keys under filter through a watcher and returns
 // those whose record keep accepts (all of them when keep is nil), each with
 // its state. filter must match session keys only, never state keys.
+//
+// With a sharded layout it reads every shard, then the old bucket while that
+// has not retired, in that order: a session that moves between the two
+// passes is in the old bucket's pass as a forward record. A forward whose
+// session the shards' pass did not have is looked up again (find), which
+// finishes a move that stopped halfway. A session in both is the shard's.
 func (s *Sessions) scan(ctx context.Context, filter, op string, keep func(*SessionRecord) bool) ([]SessionEntry, error) {
-	h, err := s.handles(ctx)
+	hL, err := s.handles(ctx)
 	if err != nil {
 		return nil, err
 	}
 
+	var (
+		out  []SessionEntry
+		seen map[string]struct{}
+	)
+
+	ss := s.shards.Load()
+
+	if ss != nil {
+		seen = make(map[string]struct{})
+
+		for i := range ss.n {
+			h, herr := s.handlesAt(ctx, 1+i)
+			if herr != nil {
+				return nil, herr
+			}
+
+			got, serr := s.scanBucket(ctx, h, filter, op, keep)
+			if serr != nil {
+				return nil, serr
+			}
+
+			for _, e := range got {
+				seen[e.Tenant+"\x00"+e.ClientID] = struct{}{}
+				e.Revision = tagRev(h.loc, e.Revision)
+				out = append(out, e)
+			}
+		}
+
+		if ss.retired.Load() {
+			return out, nil
+		}
+	}
+
+	got, err := s.scanBucket(ctx, hL, filter, op, keep)
+	if err != nil {
+		return nil, err
+	}
+
+	for _, e := range got {
+		if _, dup := seen[e.Tenant+"\x00"+e.ClientID]; dup {
+			continue
+		}
+
+		if !e.Record.Moved {
+			out = append(out, e)
+
+			continue
+		}
+
+		key, kerr := sessionKey(e.Tenant, e.ClientID)
+		if kerr != nil {
+			continue
+		}
+
+		h, cur, _, ferr := s.find(ctx, key, false)
+		if ferr != nil {
+			return nil, s.wrapErr(op, ferr)
+		}
+
+		if cur.state != stateLive || cur.rec.Moved || keep != nil && !keep(cur.rec) {
+			continue
+		}
+
+		out = append(out, SessionEntry{Tenant: e.Tenant, ClientID: e.ClientID, Record: cur.rec, Revision: tagRev(h.loc, cur.rev)})
+	}
+
+	return out, nil
+}
+
+// scanBucket is scan over one bucket, with its own revisions, forward
+// records included.
+func (s *Sessions) scanBucket(ctx context.Context, h *sessionHandles, filter, op string, keep func(*SessionRecord) bool) ([]SessionEntry, error) {
 	w, err := h.kv.Watch(ctx, filter, jetstream.IgnoreDeletes())
 	if err != nil {
 		return nil, s.wrapErr(op, err)
@@ -1084,15 +1214,19 @@ func (s *Sessions) stopWatcher(w jetstream.KeyWatcher) {
 	}
 }
 
-func (s *Sessions) watcherSnapshot() []*ownedWatch {
+func (s *Sessions) watcherSnapshot(loc int) []*ownedWatch {
 	s.wmu.Lock()
 	defer s.wmu.Unlock()
 
-	if len(s.watchers) == 0 {
-		return nil
+	var out []*ownedWatch
+
+	for _, w := range s.watchers {
+		if w.loc == loc {
+			out = append(out, w)
+		}
 	}
 
-	return append([]*ownedWatch(nil), s.watchers...)
+	return out
 }
 
 // keyedMutex is a lock per key that frees its entry when nobody holds or waits

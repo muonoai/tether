@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -30,6 +31,11 @@ type testCell struct {
 	// t1 and t2 are two tenants. The users "u1" (of t1) and "u2" (of t2)
 	// may publish and subscribe anything, "$app/#" included.
 	t1, t2 *tenant.Tenant
+
+	// What buildCell started the nodes with, for addNode.
+	cfg   Config
+	ids   map[string]*auth.Identity
+	perms PermLoader
 }
 
 // startCluster starts a three-server NATS cluster and nodes brokers on it,
@@ -103,8 +109,6 @@ func buildCell(t *testing.T, nats *clustertest.Cluster, nodes int, cfg Config, i
 	c := &testCell{nats: nats}
 	c.trackState(t)
 
-	urls := c.nats.URLs()
-
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), waitTimeout)
 		defer cancel()
@@ -122,66 +126,98 @@ func buildCell(t *testing.T, nats *clustertest.Cluster, nodes int, cfg Config, i
 		}
 	})
 
+	c.cfg, c.ids, c.perms = cfg, ids, perms
+
 	for i := range nodes {
-		ccfg := cluster.DefaultConfig()
-		ccfg.Enabled = true
-		ccfg.NodeID = fmt.Sprintf("n%d", i+1)
-		ccfg.Cell = "c1"
-		ccfg.Mode = cluster.ModeExternal
-		ccfg.URLs = []string{urls[i%len(urls)]}
-
-		if via != nil {
-			ccfg.URLs = []string{via(i, ccfg.URLs[0])}
-		}
-		ccfg.Replicas = 3
-		ccfg.NoDiscovery = true
-		ccfg.SplitSessions = splitSessionsUnderTest(i)
-		ccfg.CursorCheckpoints = checkpointsUnderTest(i)
-
-		ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
-		conn, err := cluster.Connect(ctx, ccfg, testLogger())
-
-		if err == nil && i == 0 {
-			err = cluster.Provision(ctx, conn, ccfg, cfg.MaxSessionExpiry)
-		}
-
-		cancel()
-		require.NoError(t, err)
-
-		if i == 0 {
-			c.nats.WaitInterest(t, cellSubjects(ccfg)...)
-		}
-
-		c.conns = append(c.conns, conn)
-
-		cl := &Cluster{Conn: conn, Config: ccfg}
-		if control {
-			cl.Control = cluster.NewControl(conn, ccfg)
-			c.ctls = append(c.ctls, cl.Control)
-		}
-
-		b, err := New(cfg, Deps{
-			Auth:    auth.NewStatic(ids),
-			Perms:   perms,
-			Logger:  testLogger().With("node", ccfg.NodeID),
-			Cluster: cl,
-		})
-		require.NoError(t, err)
-
-		if before != nil {
-			before(b)
-		}
-
-		if cl.Control != nil {
-			require.NoError(t, cl.Control.Start(t.Context()))
-		}
-
-		require.NoError(t, b.Start(t.Context()))
-
-		c.nodes = append(c.nodes, b)
+		c.startNode(t, i, before, via, control, nil)
 	}
 
 	return c
+}
+
+// addNode starts one more broker in the cell, node len(c.nodes), the way
+// buildCell started the others, with mutate (when not nil) changing its
+// cluster config first. A node configured with shards provisions them.
+func (c *testCell) addNode(t *testing.T, mutate func(*cluster.Config)) *Broker {
+	t.Helper()
+
+	c.startNode(t, len(c.nodes), nil, nil, false, mutate)
+
+	return c.nodes[len(c.nodes)-1]
+}
+
+// startNode starts node i of the cell.
+func (c *testCell) startNode(t *testing.T, i int, before func(*Broker), via func(i int, url string) string, control bool,
+	mutate func(*cluster.Config),
+) {
+	t.Helper()
+
+	cfg, ids, perms := c.cfg, c.ids, c.perms
+	urls := c.nats.URLs()
+
+	ccfg := cluster.DefaultConfig()
+	ccfg.Enabled = true
+	ccfg.NodeID = fmt.Sprintf("n%d", i+1)
+	ccfg.Cell = "c1"
+	ccfg.Mode = cluster.ModeExternal
+	ccfg.URLs = []string{urls[i%len(urls)]}
+
+	if via != nil {
+		ccfg.URLs = []string{via(i, ccfg.URLs[0])}
+	}
+	ccfg.Replicas = 3
+	ccfg.NoDiscovery = true
+	ccfg.SplitSessions = splitSessionsUnderTest(i)
+	ccfg.CursorCheckpoints = checkpointsUnderTest(i)
+	ccfg.SessionShards = sessionShardsUnderTest(i)
+
+	if mutate != nil {
+		mutate(&ccfg)
+	}
+
+	provision := i == 0 || ccfg.SessionShards > 1
+
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	conn, err := cluster.Connect(ctx, ccfg, testLogger())
+
+	if err == nil && provision {
+		err = cluster.Provision(ctx, conn, ccfg, cfg.MaxSessionExpiry)
+	}
+
+	cancel()
+	require.NoError(t, err)
+
+	if provision {
+		c.nats.WaitInterest(t, cellSubjects(ccfg)...)
+	}
+
+	c.conns = append(c.conns, conn)
+
+	cl := &Cluster{Conn: conn, Config: ccfg}
+	if control {
+		cl.Control = cluster.NewControl(conn, ccfg)
+		c.ctls = append(c.ctls, cl.Control)
+	}
+
+	b, err := New(cfg, Deps{
+		Auth:    auth.NewStatic(ids),
+		Perms:   perms,
+		Logger:  testLogger().With("node", ccfg.NodeID),
+		Cluster: cl,
+	})
+	require.NoError(t, err)
+
+	if before != nil {
+		before(b)
+	}
+
+	if cl.Control != nil {
+		require.NoError(t, cl.Control.Start(t.Context()))
+	}
+
+	require.NoError(t, b.Start(t.Context()))
+
+	c.nodes = append(c.nodes, b)
 }
 
 // cellSubjects is a subject of each stream and bucket Provision makes for
@@ -220,10 +256,42 @@ func checkpointsUnderTest(i int) bool {
 }
 
 func cellSubjects(cfg cluster.Config) []string {
-	return []string{
+	out := []string{
 		"d.x", "ctl.x",
 		"$KV." + cfg.SessionsBucket() + ".x", "$KV." + cfg.RetainedBucket() + ".x", "$KV." + cfg.MembersBucket() + ".x",
 		"$KV." + cfg.CursorsBucket() + ".x",
+	}
+
+	if n := cfg.SessionShards; n > 1 {
+		for i := range n {
+			out = append(out, "$KV."+cfg.ShardBucket(n, i)+".x")
+		}
+	}
+
+	return out
+}
+
+// sessionShardsUnderTest is the session_shards node i of a test cell is
+// configured with: TETHER_TEST_SESSION_SHARDS=<n> gives every node n, =mixed
+// gives the even nodes (n1, n3) 4 and the odd ones none (they follow the
+// cell's layout all the same), and unset gives none.
+func sessionShardsUnderTest(i int) int {
+	switch v := os.Getenv("TETHER_TEST_SESSION_SHARDS"); v {
+	case "":
+		return 0
+	case "mixed":
+		if i%2 == 0 {
+			return 4
+		}
+
+		return 0
+	default:
+		n, err := strconv.Atoi(v)
+		if err != nil {
+			panic("TETHER_TEST_SESSION_SHARDS: " + v)
+		}
+
+		return n
 	}
 }
 

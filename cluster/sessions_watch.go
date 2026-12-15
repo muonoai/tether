@@ -22,6 +22,12 @@ import (
 // nil. It does not read the state keys of the split layout (ownershipFilter):
 // they change with every flush and never say who owns a session.
 //
+// With a sharded layout (sessions_shards.go) it watches every shard and the
+// old bucket, each on its own watch, and a shard's watches start when the
+// layout is adopted if it comes later. A session moved out of the old bucket
+// by another node is reported there as a takeover by the mover: rec is the
+// forward record, Moved cleared.
+//
 // The watcher learns which sessions nodeID owns from this Sessions' own
 // successful Acquire, Update and Expire calls and from what the watch itself
 // reads, records whose Owner is nodeID. After fn reports a session lost, the
@@ -29,13 +35,13 @@ import (
 // calls fn, and neither does a delete it made.
 //
 // WatchOwned returns once the watcher has read the sessions that exist now, so
-// a session nodeID already owns is known by then. fn runs on one goroutine, one
-// call at a time, and must not block for long. The watch ends when ctx ends or
-// stop is called. stop is safe to call more than once and from fn; it does not
-// wait for a running fn, though fn is not called for events that arrive after
-// stop returns. Opening the bucket and creating the watch are sent again
-// while nobody answers them, until ctx ends (retryUnanswered); a missing
-// bucket fails at once.
+// a session nodeID already owns is known by then. fn runs one call at a time,
+// from the watches' goroutines, and must not block for long. The watch ends
+// when ctx ends or stop is called. stop is safe to call more than once and
+// from fn; it does not wait for a running fn, though fn is not called for
+// events that arrive after stop returns. Opening the bucket and creating the
+// watch are sent again while nobody answers them, until ctx ends
+// (retryUnanswered); a missing bucket fails at once.
 //
 // A watch that ends by itself (its subscription closed under it) is logged at
 // Error and started again, with backoff while NATS refuses, and its fresh first
@@ -48,27 +54,79 @@ func (s *Sessions) WatchOwned(ctx context.Context, nodeID string, fn func(tenant
 		return nil, fmt.Errorf("cluster: watch sessions: needs a node id and a callback: %w", tether.ErrInvalidInput)
 	}
 
+	wctx, cancel := context.WithCancel(ctx)
+
+	r := &ownedReg{nodeID: nodeID, ctx: wctx}
+	r.fn = func(tenant, clientID string, rec *SessionRecord, deleted bool) {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+
+		fn(tenant, clientID, rec, deleted)
+	}
+
+	s.smu.Lock()
+	s.regs = append(s.regs, r)
+	ss := s.shards.Load()
+	s.smu.Unlock()
+
+	stop = func() {
+		cancel()
+		s.unregisterReg(r)
+	}
+
+	locs := []int{0}
+	if ss != nil {
+		for i := range ss.n {
+			locs = append(locs, 1+i)
+		}
+	}
+
+	for _, loc := range locs {
+		if err = s.startWatch(ctx, r, loc); err != nil {
+			stop()
+
+			return nil, err
+		}
+	}
+
+	return stop, nil
+}
+
+// ownedReg is one WatchOwned: its node, its fn (one call at a time across
+// its watches) and the context its watches live on.
+type ownedReg struct {
+	nodeID string
+	fn     func(tenant, clientID string, rec *SessionRecord, deleted bool)
+	ctx    context.Context //nolint:containedctx // the lifetime of the watches
+	mu     sync.Mutex
+}
+
+// startWatch starts r's watch of the bucket at loc and returns once its first
+// pass is read, or ctx ends.
+func (s *Sessions) startWatch(ctx context.Context, r *ownedReg, loc int) error {
 	// Opening the bucket and creating the watch's consumer are sent again
 	// while nobody answers them (retryUnanswered), so a node started while
 	// the bucket elects a leader starts once it has one.
 	var h *sessionHandles
 
-	err = retryUnanswered(ctx, func(actx context.Context) error {
+	err := retryUnanswered(ctx, func(actx context.Context) error {
 		var herr error
 
-		h, herr = s.handles(actx)
+		h, herr = s.handlesAt(actx, loc)
 
 		return herr
 	})
 	if err != nil {
-		return nil, err
+		return err
 	}
 
-	wctx, cancel := context.WithCancel(ctx)
+	wctx, cancel := context.WithCancel(r.ctx)
 
 	w := &ownedWatch{
-		nodeID:  nodeID,
-		fn:      fn,
+		loc:     loc,
+		reg:     r,
+		nodeID:  r.nodeID,
+		fn:      r.fn,
 		s:       s,
 		owned:   make(map[string]ownedState),
 		flights: make(map[string]*watchEvent),
@@ -83,7 +141,7 @@ func (s *Sessions) WatchOwned(ctx context.Context, nodeID string, fn func(tenant
 	s.watchers = append(s.watchers, w)
 	s.wmu.Unlock()
 
-	stop = func() {
+	fail := func() {
 		cancel()
 		s.unregister(w)
 	}
@@ -99,28 +157,44 @@ func (s *Sessions) WatchOwned(ctx context.Context, nodeID string, fn func(tenant
 		return werr
 	})
 	if err != nil {
-		stop()
+		fail()
 
-		return nil, s.wrapErr("watch sessions", err)
+		return s.wrapErr("watch sessions", err)
 	}
 
-	go w.run(wctx, kw)
+	go func() {
+		defer cancel()
+
+		w.run(wctx, kw)
+	}()
 
 	select {
 	case <-w.ready:
-		return stop, nil
+		return nil
 	case <-ctx.Done():
-		stop()
+		fail()
 
-		return nil, s.wrapErr("watch sessions", ctx.Err())
+		return s.wrapErr("watch sessions", ctx.Err())
 	}
 }
 
+// unregister drops one watch.
 func (s *Sessions) unregister(w *ownedWatch) {
 	s.wmu.Lock()
 	defer s.wmu.Unlock()
 
 	s.watchers = slices.DeleteFunc(s.watchers, func(x *ownedWatch) bool { return x == w })
+}
+
+// unregisterReg drops r and its watches.
+func (s *Sessions) unregisterReg(r *ownedReg) {
+	s.smu.Lock()
+	s.regs = slices.DeleteFunc(s.regs, func(x *ownedReg) bool { return x == r })
+	s.smu.Unlock()
+
+	s.wmu.Lock()
+	s.watchers = slices.DeleteFunc(s.watchers, func(x *ownedWatch) bool { return x.reg == r })
+	s.wmu.Unlock()
 }
 
 // ownedState is what the watcher knows about a session its node owns: the
@@ -155,6 +229,8 @@ type fireItem struct {
 // revision is known, then dropped if it was the write itself.
 type ownedWatch struct {
 	s      *Sessions
+	loc    int       // the bucket it watches (tagRev)
+	reg    *ownedReg // the WatchOwned it belongs to
 	nodeID string
 	fn     func(tenant, clientID string, rec *SessionRecord, deleted bool)
 
@@ -209,7 +285,7 @@ func (w *ownedWatch) end(key string, rev uint64, rec *SessionRecord, deleted, ok
 			if parked == nil || parked.rev < rev {
 				w.floors[key] = rev
 			}
-		case rec != nil && rec.Owner == w.nodeID:
+		case rec != nil && rec.Owner == w.nodeID && !rec.Moved:
 			w.owned[key] = ownedState{rev: rev, epoch: rec.Epoch}
 		default:
 			delete(w.owned, key)
@@ -283,15 +359,24 @@ func (w *ownedWatch) evaluate(ev watchEvent) {
 			delete(w.owned, ev.key)
 			w.fires = append(w.fires, fireItem{key: ev.key, deleted: true})
 		}
-	case ev.rec.Owner == w.nodeID && (!tracked || ev.rec.Epoch == st.epoch):
+	case ev.rec.Owner == w.nodeID && !ev.rec.Moved && (!tracked || ev.rec.Epoch == st.epoch):
 		// This node's own record: a write of its own that the watch delivered
 		// before the write returned, or a session it owned before it started
-		// watching.
+		// watching. A forward record is never owned: the session is in its
+		// shard, or about to be.
 		w.owned[ev.key] = ownedState{rev: ev.rev, epoch: ev.rec.Epoch}
 	case tracked:
 		// Another owner, or this node's id at another epoch: the session moved.
+		// A forward reads as the record its mover takes the session over with.
+		rec := ev.rec
+		if rec.Moved {
+			r := *rec
+			r.Moved = false
+			rec = &r
+		}
+
 		delete(w.owned, ev.key)
-		w.fires = append(w.fires, fireItem{key: ev.key, rec: ev.rec})
+		w.fires = append(w.fires, fireItem{key: ev.key, rec: rec})
 	}
 }
 
@@ -364,7 +449,7 @@ func (w *ownedWatch) restart(ctx context.Context) (jetstream.KeyWatcher, bool) {
 	delay := consumerRetry
 
 	for {
-		h, err := w.s.handles(ctx)
+		h, err := w.s.handlesAt(ctx, w.loc)
 
 		var kw jetstream.KeyWatcher
 		if err == nil {
