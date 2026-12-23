@@ -14,9 +14,11 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/eclipse/paho.golang/packets"
 	"github.com/eclipse/paho.golang/paho"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -226,8 +228,15 @@ func connectTLS(t *testing.T, addr string, roots *x509.CertPool, cert *tls.Certi
 
 	d := &tls.Dialer{NetDialer: &net.Dialer{Timeout: waitTimeout}, Config: cfg}
 
-	conn, err := d.DialContext(t.Context(), "tcp", addr)
+	tc, err := d.DialContext(t.Context(), "tcp", addr)
 	require.NoError(t, err)
+
+	// paho writes a packet's header and body separately, and its pinger
+	// sends a PINGREQ from a goroutine of its own right after the CONNACK.
+	// A TCP connection takes a packet in one writev, but a tls.Conn takes
+	// each piece alone, so without the lock the PINGREQ can land inside
+	// another packet, and the broker closes the connection as malformed.
+	conn := packets.NewThreadSafeConn(tc)
 
 	msgs := make(chan message, 1024)
 	discs := make(chan *paho.Disconnect, 1)
@@ -266,7 +275,7 @@ func connectTLS(t *testing.T, addr string, roots *x509.CertPool, cert *tls.Certi
 
 	t.Cleanup(func() { _ = c.Disconnect(&paho.Disconnect{ReasonCode: 0}) })
 
-	return &client{Client: c, msgs: msgs, disconnects: discs}, ca, nil
+	return &client{Client: c, conn: conn, msgs: msgs, disconnects: discs}, ca, nil
 }
 
 // refusedWith asserts a connect failed with a CONNACK carrying code.
@@ -383,6 +392,42 @@ func TestCertRequiredRefusesTheKey(t *testing.T) {
 	// password too, it is still the certificate that logs in.
 	_, _, err = connectTLS(t, e.tlsAddr, e.roots, &cert, "hub-1", creds.Username, "wrong password")
 	require.NoError(t, err)
+}
+
+// connectTLS's client writes whole packets however many goroutines write at
+// once. paho's own pinger is one of them: its PINGREQ, sent as soon as the
+// client is connected, used to land inside the first SUBSCRIBE now and then,
+// and the broker closed the connection over the malformed packet.
+func TestTLSClientWritesWholePackets(t *testing.T) {
+	e := newCertEnv(t)
+	e.role(t, "hub", acl.Rules{Subscribe: []string{"hubs/%c/cmd"}})
+	creds := e.provision(t, service.ProvisionInput{ClientID: "hub-1", Roles: []string{"hub"}})
+
+	c, _, err := connectTLS(t, e.tlsAddr, e.roots, nil, "hub-1", creds.Username, creds.Password)
+	require.NoError(t, err)
+
+	// A bounded burst of PINGREQs beside each SUBSCRIBE: more than the broker
+	// reads at once would only queue the SUBACK behind them.
+	for range 600 {
+		var pings sync.WaitGroup
+
+		for range 4 {
+			pings.Go(func() {
+				for range 10 {
+					if _, err := packets.NewControlPacket(packets.PINGREQ).WriteTo(c.conn); err != nil {
+						return
+					}
+				}
+			})
+		}
+
+		codes := subscribe(t, c, "hubs/hub-1/cmd")
+
+		pings.Wait()
+		require.Equal(t, []byte{1}, codes)
+	}
+
+	assertConnected(t, c)
 }
 
 func TestCertificateRefusals(t *testing.T) {
