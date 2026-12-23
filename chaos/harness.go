@@ -39,6 +39,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/muonoai/tether/cluster"
+	"github.com/muonoai/tether/cluster/clustertest"
 	faults "github.com/muonoai/tether/internal/chaos"
 	"github.com/muonoai/tether/subject"
 )
@@ -444,38 +445,6 @@ func tetherBinary(t *testing.T) string {
 	return builtBin
 }
 
-// freePorts reserves n loopback ports and releases them.
-func freePorts(t *testing.T, n int) []int {
-	t.Helper()
-
-	var lc net.ListenConfig
-
-	out := make([]int, 0, n)
-	lns := make([]net.Listener, 0, n)
-
-	for range n {
-		ln, err := lc.Listen(context.Background(), "tcp", "127.0.0.1:0")
-		if err != nil {
-			t.Fatal(err)
-		}
-
-		lns = append(lns, ln)
-
-		addr, ok := ln.Addr().(*net.TCPAddr)
-		if !ok {
-			t.Fatalf("listener address %v is not TCP", ln.Addr())
-		}
-
-		out = append(out, addr.Port)
-	}
-
-	for _, ln := range lns {
-		ln.Close()
-	}
-
-	return out
-}
-
 func newProxy(t *testing.T, target string) *faults.Proxy {
 	t.Helper()
 
@@ -570,7 +539,7 @@ func (c *testCell) serverURLs() []string {
 
 func (c *testCell) startServers() {
 	t := c.t
-	ports := freePorts(t, 3*natsSize+1)
+	ports := clustertest.FreePorts(t, 3*natsSize+1)
 	dead := fmt.Sprintf("127.0.0.1:%d", ports[3*natsSize])
 
 	for i := range natsSize {
@@ -655,7 +624,7 @@ func (c *testCell) waitJetStream() {
 
 func (c *testCell) startBrokers() {
 	t := c.t
-	ports := freePorts(t, 2*brokerSize)
+	ports := clustertest.FreePorts(t, 2*brokerSize)
 
 	for i := range brokerSize {
 		n := &node{
