@@ -1,6 +1,6 @@
 # JetStream behaviour spike
 
-Phase 0, task 4. Throwaway code that checks the JetStream features Tether's QoS 1/2 log, session keys and replay lean on, on the pinned nats-server (v2.15.1) with nats.go v1.54.0. The numbers and the decision are in [RESULTS.md](RESULTS.md).
+Phase 0, task 4. Throwaway code that checks the JetStream features Tether's QoS 1/2 log, session keys and replay lean on, on the pinned nats-server (v2.15.4) with nats.go v1.55.0. The numbers and the decision are in [RESULTS.md](RESULTS.md), and they come from v2.15.1 and v1.54.0, which were the pins at the time.
 
 This is its own module. Run it from this directory with `GOWORK=off`.
 

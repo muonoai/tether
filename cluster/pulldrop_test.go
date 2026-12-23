@@ -115,12 +115,12 @@ func (p *pullDropProxy) filter(client io.Reader, server io.Writer) {
 
 // A replay or a reader whose first pull request is lost gets its messages
 // once the consumer misses two idle heartbeats and starts over. Left to
-// nats.go the heartbeat of an ordered consumer was 15 s (its 5 s default is
-// parsed and then not passed on, jetstream/ordered.go:259 against :275), so
-// that was 30 s of silence with nothing wrong, which is what CI kept running
-// into: the pull reached the client's server before the new consumer's
-// interest had, a window that is milliseconds on a quiet machine and seconds
-// on a loaded runner. A replay pulls with a 1 s heartbeat
+// nats.go the heartbeat of an ordered consumer is 5 s, so that is 10 s of
+// silence with nothing wrong. Up to nats.go v1.54.0 it was 15 s and 30 s (the
+// 5 s default was parsed and then not passed on), which is what CI kept
+// running into: the pull reached the client's server before the new
+// consumer's interest had, a window that is milliseconds on a quiet machine
+// and seconds on a loaded runner. A replay pulls with a 1 s heartbeat
 // (replayPullHeartbeat) and gets it in about 2 s; a reader with
 // Config.PullHeartbeat (2 s by default) in about 4 s.
 func TestLostPullRecoveredPromptly(t *testing.T) {
@@ -156,7 +156,7 @@ func TestLostPullRecoveredPromptly(t *testing.T) {
 
 	// Two missed heartbeats and a new consumer: a lost pull costs about two
 	// heartbeats. Each bound leaves more than twice that for a loaded
-	// machine, and both fail at nats.go's 30 s.
+	// machine, and both fail at nats.go's 10 s (30 s before v1.55.0).
 	const (
 		replayBound = 5 * time.Second
 		readerBound = 9 * time.Second

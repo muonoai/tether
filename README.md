@@ -6,7 +6,7 @@
 
 Tether is a multi-tenant MQTT broker for Go. Every client that connects is resolved to a tenant, devices sign in with [Keysmith](https://github.com/xraph/keysmith) keys, and [Warden](https://github.com/xraph/warden) roles decide which topics each one can publish and subscribe to. Client IDs and topics are namespaced per tenant on the server, so two of your customers can both use `sensors/pump-1/up` without ever seeing each other's messages, and revoking a key or narrowing a role takes effect on connections that are already open. You can run it as a single binary or mount it in your own [Forge](https://github.com/xraph/forge) app as an extension, with [mochi-mqtt](https://github.com/mochi-mqtt/server) doing the protocol work underneath.
 
-[![Go 1.26+](https://img.shields.io/badge/Go-1.26%2B-00ADD8?logo=go&logoColor=white)](https://go.dev/dl/) [![CI](https://github.com/muonoai/tether/actions/workflows/ci.yml/badge.svg)](https://github.com/muonoai/tether/actions/workflows/ci.yml)
+[![Go 1.27+](https://img.shields.io/badge/Go-1.27%2B-00ADD8?logo=go&logoColor=white)](https://go.dev/dl/) [![CI](https://github.com/muonoai/tether/actions/workflows/ci.yml/badge.svg)](https://github.com/muonoai/tether/actions/workflows/ci.yml)
 
 [Quick start](#quick-start) · [Features](#why-tether) · [Tenants and devices](#tenants-devices-and-roles) · [JWT clients](#users-and-apps-over-jwt) · [Forge](#use-it-with-forge) · [Cells](#run-a-cell) · [Configuration](#configuration) · [Status](#status) · [FAQ](#faq)
 
@@ -14,7 +14,7 @@ Tether hasn't had a release yet. The broker runs on one node or as a cell of sev
 
 ## Quick start
 
-You need [Go 1.26 or later](https://go.dev/dl/). Build the server and give it an admin token:
+You need [Go 1.27 or later](https://go.dev/dl/). Build the server and give it an admin token:
 
 ```bash
 git clone https://github.com/muonoai/tether.git

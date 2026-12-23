@@ -6,7 +6,7 @@ Nothing here runs with `go test ./...`. The harness is a plain `main` package, a
 
 ## Rerun it
 
-You need Go 1.26, Python 3 (the suite uses nothing outside the standard library) and about fifteen minutes. Clone the suite somewhere that isn't this repo:
+You need Go 1.27, Python 3 (the suite uses nothing outside the standard library) and about fifteen minutes. Clone the suite somewhere that isn't this repo:
 
 ```sh
 git clone --depth 1 https://github.com/eclipse/paho.mqtt.testing /path/to/paho-testing
