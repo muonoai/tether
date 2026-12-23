@@ -51,6 +51,9 @@ type Conn struct {
 	jsSeen  atomic.Int64
 	jsGrace time.Duration
 
+	// limitLogged is when consumerLimit last logged (unix nanoseconds).
+	limitLogged atomic.Int64
+
 	// addr and qopts open the queue connection: the main connection's
 	// address and options, without NoEcho.
 	addr  string

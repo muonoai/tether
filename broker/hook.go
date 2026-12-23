@@ -185,6 +185,12 @@ func (h *hook) OnConnectAuthenticate(cl *mqtt.Client, pk packets.Packet) bool {
 			h.b.state.remove(cl)
 			st.returnSlot(from)
 
+			// 0x88 too, since a later try can work: the limit is the cell's,
+			// not the tenant's.
+			if errors.Is(err, cluster.ErrConsumerLimit) {
+				return h.refuse(cl, log, packets.ErrServerUnavailable, "cell is at its NATS consumer limit", err)
+			}
+
 			return h.refuse(cl, log, packets.ErrServerUnavailable, "cluster log unavailable", err)
 		}
 
