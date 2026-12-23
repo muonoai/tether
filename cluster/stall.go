@@ -47,6 +47,14 @@ const (
 	// one (the calls waiting say what they still need), so a short one costs
 	// nothing; 5 s is more than two missed pull heartbeats and a recreate.
 	defaultReplayStallAfter = 5 * time.Second
+	// replicaLagWait is how long a replay consumer that has nothing to deliver
+	// may stay that way while the log holds more for it (replayer.checkEmpty).
+	// The server places a consumer on any replica of the log, and one that has
+	// just come back from a partition or a restart can be far behind, or stuck
+	// (seen on nats-server 2.15.1: a follower that retried its catch-up for
+	// over a minute). A healthy follower is milliseconds behind, so a second
+	// tells them apart, and the next consumer may land on another replica.
+	replicaLagWait = time.Second
 	// minStallCheck bounds how often a stall watch looks.
 	minStallCheck = 10 * time.Millisecond
 )

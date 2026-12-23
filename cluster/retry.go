@@ -44,7 +44,9 @@ const (
 // instead of failing on the first request nobody answered. The log's reads
 // that a CONNECT or a SUBSCRIBE waits on go through it too: opening the log
 // stream, its info, a reader's or replay's consumer create, a shared group's
-// durable consumer create, and a tenant's last message. A CONNECT that comes
+// durable consumer create, and a tenant's last message. So do reading a
+// session, listing the cell's sessions, and a retained load or watch: its KV
+// watch (openWatch) and the leader's mark. A CONNECT that comes
 // while the log elects a leader then gets its CONNACK once the new leader
 // answers, instead of waiting out the whole opTimeout on a request the old
 // one dropped. Any other error (a missing stream or bucket, a config
@@ -71,6 +73,52 @@ func retryUnanswered(ctx context.Context, fn func(context.Context) error) error 
 		case <-time.After(retryGap):
 		}
 	}
+}
+
+// openWatch opens a KV watch through retryUnanswered: open starts it on the
+// context it is given, which lives until life ends or the returned func is
+// called, and bound limits only the start. nats.go uses a watch's context for
+// the request that creates its consumer too, so an attempt nobody answers is
+// ended by cancelling that attempt's own context, and the next one gets a new
+// one. drop stops a watch that opened just as its attempt ran out. The
+// returned func is nil when err is not.
+func openWatch(life, bound context.Context, drop func(jetstream.KeyWatcher),
+	open func(context.Context) (jetstream.KeyWatcher, error),
+) (jetstream.KeyWatcher, context.CancelFunc, error) {
+	var (
+		kw  jetstream.KeyWatcher
+		end context.CancelFunc
+	)
+
+	err := retryUnanswered(bound, func(actx context.Context) error {
+		wctx, cancel := context.WithCancel(life)
+		unbind := context.AfterFunc(actx, cancel)
+
+		w, err := open(wctx)
+
+		if !unbind() { // the attempt ended during the call, and wctx with it
+			if err == nil {
+				drop(w)
+			}
+
+			return actx.Err()
+		}
+
+		if err != nil {
+			cancel()
+
+			return err
+		}
+
+		kw, end = w, cancel
+
+		return nil
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+
+	return kw, end, nil
 }
 
 // retryable reports whether a failed request is worth another attempt: a

@@ -384,6 +384,13 @@ func TestRoutesReleased(t *testing.T) {
 		})
 	}
 
+	// The reference goes first and the Router call runs right after it, so the
+	// NATS subscription can outlive what routed reports for a moment.
+	waitUnrouted := func() {
+		t.Helper()
+		eventually(t, "the route's NATS subscription to go", func() bool { return nc.NumSubscriptions() == base })
+	}
+
 	t.Run("unsubscribe and persistent offline", func(t *testing.T) {
 		p, _, err := connect5(t, c.addr(0), "p", "u1", false)
 		require.NoError(t, err)
@@ -405,8 +412,7 @@ func TestRoutesReleased(t *testing.T) {
 		// Offline, the session is evicted to the cell and its route goes.
 		require.NoError(t, p.Disconnect(&paho.Disconnect{ReasonCode: 0}))
 		waitRouted("p")
-		// The Router call runs right after the reference goes.
-		eventually(t, "the route's NATS subscription to go", func() bool { return nc.NumSubscriptions() == base })
+		waitUnrouted()
 
 		require.NoError(t, b.DeleteSession(tid, "p"))
 		require.Empty(t, routed("p"))
@@ -420,7 +426,7 @@ func TestRoutesReleased(t *testing.T) {
 
 		require.NoError(t, cl.Disconnect(&paho.Disconnect{ReasonCode: 0}))
 		waitRouted("clean")
-		require.Equal(t, base, nc.NumSubscriptions())
+		waitUnrouted()
 	})
 
 	t.Run("mochi expires a 5.0 session", func(t *testing.T) {
@@ -429,7 +435,7 @@ func TestRoutesReleased(t *testing.T) {
 		require.NoError(t, cl.Disconnect(&paho.Disconnect{ReasonCode: 0}))
 
 		waitRouted("exp5")
-		require.Equal(t, base, nc.NumSubscriptions())
+		waitUnrouted()
 	})
 
 	t.Run("expiry sweep ends a 3.1.1 session", func(t *testing.T) {

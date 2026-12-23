@@ -417,10 +417,10 @@ func TestSharedQoS0QueueGroup(t *testing.T) {
 // included for a wildcard-first filter.
 func TestSharedMatchesLocally(t *testing.T) {
 	nodes := startShared(t, 1, 5*time.Second)
-	a := &member{}
+	a, h := &member{}, &member{}
 
 	mustJoin(t, nodes[0].sh, "t1", "g", "a/+/c", a)
-	mustJoin(t, nodes[0].sh, "t1", "h", "+/x", &member{})
+	mustJoin(t, nodes[0].sh, "t1", "h", "+/x", h)
 
 	l := nodes[0].log
 	for _, tp := range []string{"a/b/c", "a/b/d", "a/b/c/d", "a/c", "$SYS/x", "b/x"} {
@@ -430,18 +430,22 @@ func TestSharedMatchesLocally(t *testing.T) {
 	mustAppend(t, l, LogMessage{Tenant: "t1", Topic: "a/z/c", Payload: []byte("end"), QoS: 2})
 
 	waitFor(t, "end", 10*time.Second, func() bool { return a.count() >= 2 })
+	// Only h's consumer gets a message it has to skip ($SYS/x), and it runs
+	// on its own, so a having everything says nothing about it.
+	waitFor(t, "h's message", 10*time.Second, func() bool { return h.count() >= 1 })
+	waitFor(t, "$SYS/x acked as not matching", 10*time.Second, func() bool { return nodes[0].sh.skipped.Load() >= 1 })
 	time.Sleep(200 * time.Millisecond)
 
 	if got := a.payloads(); len(got) != 2 || got[0] != "a/b/c" || got[1] != "end" {
 		t.Fatalf("got %v", got)
 	}
 
-	if a.got[1].QoS != 2 {
-		t.Fatalf("qos %d, want 2", a.got[1].QoS)
+	if got := h.payloads(); len(got) != 1 || got[0] != "b/x" {
+		t.Fatalf("h got %v, want only b/x", got)
 	}
 
-	if nodes[0].sh.skipped.Load() == 0 {
-		t.Fatal("nothing acked as not matching")
+	if a.got[1].QoS != 2 {
+		t.Fatalf("qos %d, want 2", a.got[1].QoS)
 	}
 }
 

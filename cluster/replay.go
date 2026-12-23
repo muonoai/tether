@@ -291,7 +291,10 @@ func (r *replayer) run() {
 
 	// A range with nothing of the tenant's left would never see a message to
 	// tell it so.
-	r.checkEmpty(cons)
+	if r.checkEmpty(cons) {
+		lag := time.AfterFunc(replicaLagWait, r.endIfLagging)
+		defer lag.Stop()
+	}
 
 	r.phase.Store(phaseReading)
 
@@ -375,8 +378,9 @@ func (r *replayer) open() (jetstream.Consumer, jetstream.MessagesContext, error)
 }
 
 // checkEmpty settles the calls when the consumer has nothing to deliver at
-// all.
-func (r *replayer) checkEmpty(cons jetstream.Consumer) {
+// all. It reports true when the log's leader holds more for them all the same:
+// the consumer then sits on a replica that is behind.
+func (r *replayer) checkEmpty(cons jetstream.Consumer) (lagging bool) {
 	ctx, cancel := context.WithTimeout(context.Background(), opTimeout)
 	defer cancel()
 
@@ -385,12 +389,26 @@ func (r *replayer) checkEmpty(cons jetstream.Consumer) {
 		// The messages decide, or the calls' contexts do.
 		r.l.logger.Debug("replay consumer info failed", "tenant", r.tenant, "error", err)
 
+		return false
+	}
+
+	return ci.NumPending == 0 && ci.Delivered.Consumer == 0 && r.settle()
+}
+
+// endIfLagging ends the calls of a consumer whose replica was behind the log
+// when it was made and has still delivered nothing, so that they try again on
+// a new consumer well before the stall watch would end them.
+func (r *replayer) endIfLagging() {
+	r.mu.Lock()
+	at, closed := r.pos, r.closed
+	r.mu.Unlock()
+
+	if closed || r.handled.Load() > 0 {
 		return
 	}
 
-	if ci.NumPending == 0 && ci.Delivered.Consumer == 0 {
-		r.settle()
-	}
+	r.l.logger.Warn("log replay: its consumer is on a replica that is behind the log, ending it", "tenant", r.tenant, "position", at)
+	r.shutdown(fmt.Errorf("cluster: replay: %w: log consumer after seq %d is on a replica that is behind", ErrUnavailable, at))
 }
 
 // settle ends the calls that have had everything the log holds for them, when
@@ -400,8 +418,9 @@ func (r *replayer) checkEmpty(cons jetstream.Consumer) {
 // call's range would hold it. So settle reads the last sequence again and ends
 // only the calls that were waiting before it asked, which cannot have a range
 // past the answer. It runs on the consumer's goroutine, so nothing moves pos
-// meanwhile.
-func (r *replayer) settle() {
+// meanwhile. It reports whether the log holds more than the consumer handed
+// out.
+func (r *replayer) settle() (more bool) {
 	r.mu.Lock()
 	ws := slices.Clone(r.waiters)
 	pos := r.pos
@@ -414,11 +433,11 @@ func (r *replayer) settle() {
 	if err != nil {
 		r.l.logger.Debug("replay settle failed", "tenant", r.tenant, "error", err)
 
-		return
+		return false
 	}
 
 	if last > pos {
-		return
+		return true
 	}
 
 	for _, w := range ws {
@@ -426,6 +445,8 @@ func (r *replayer) settle() {
 	}
 
 	r.shutdownIfIdle()
+
+	return false
 }
 
 func (r *replayer) handle(m jetstream.Msg) {

@@ -357,10 +357,13 @@ func (r *Retained) Load(ctx context.Context, tenant string) ([]LogMessage, error
 	}
 
 	// Markers stay in: the newest entry under the mark can be one.
-	w, err := h.kv.WatchFiltered(ctx, slices.Clone(filters))
+	w, end, err := openWatch(ctx, ctx, r.stopWatcher, func(wctx context.Context) (jetstream.KeyWatcher, error) {
+		return h.kv.WatchFiltered(wctx, slices.Clone(filters))
+	})
 	if err != nil {
 		return nil, r.wrapErr("load retained", err)
 	}
+	defer end()
 	defer r.stopWatcher(w)
 
 	if r.afterOpen != nil {
@@ -509,7 +512,15 @@ func (r *Retained) leaderMark(ctx context.Context, h *retainedHandles, filters [
 			return 0, fmt.Errorf("cluster: retained leader mark: %w", err)
 		}
 
-		reply, err := r.c.nc.RequestWithContext(ctx, h.getMsg, body)
+		var reply *nats.Msg
+
+		err = retryUnanswered(ctx, func(actx context.Context) error {
+			var rerr error
+
+			reply, rerr = r.c.nc.RequestWithContext(actx, h.getMsg, body)
+
+			return rerr
+		})
 		if err != nil {
 			return 0, r.wrapErr("retained leader mark", err)
 		}
@@ -762,23 +773,11 @@ func (w *retainedWatch) open(life, bound context.Context) (jetstream.KeyWatcher,
 		return nil, nil, nil, err
 	}
 
-	lctx, lcancel := context.WithCancel(life)
-	unbind := context.AfterFunc(bound, lcancel)
-
-	// WatchFiltered writes the bucket prefix into the slice it is given.
-	kw, err := h.kv.WatchFiltered(lctx, slices.Clone(w.filters))
-
-	if !unbind() { // bound ended during the call, and lctx with it
-		if err == nil {
-			w.r.stopWatcher(kw)
-		}
-
-		return nil, nil, nil, w.r.wrapErr("watch retained", bound.Err())
-	}
-
+	kw, lcancel, err := openWatch(life, bound, w.r.stopWatcher, func(wctx context.Context) (jetstream.KeyWatcher, error) {
+		// WatchFiltered writes the bucket prefix into the slice it is given.
+		return h.kv.WatchFiltered(wctx, slices.Clone(w.filters))
+	})
 	if err != nil {
-		lcancel()
-
 		return nil, nil, nil, w.r.wrapErr("watch retained", err)
 	}
 
