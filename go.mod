@@ -25,8 +25,8 @@ require (
 	github.com/xraph/grove/extension v1.10.5
 	github.com/xraph/keysmith v1.10.0
 	github.com/xraph/ledger v1.9.5
-	github.com/xraph/trove v1.8.4
-	github.com/xraph/trove/drivers/s3driver v1.8.4
+	github.com/xraph/trove v1.8.6
+	github.com/xraph/trove/drivers/s3driver v1.8.6
 	github.com/xraph/vault v1.8.4
 	github.com/xraph/vessel v1.0.8
 	github.com/xraph/warden v1.8.5
@@ -121,7 +121,7 @@ require (
 	github.com/jackc/pgservicefile v0.0.0-20240606120523-5a60cdf6a761 // indirect
 	github.com/jackc/puddle/v2 v2.2.3 // indirect
 	github.com/json-iterator/go v1.1.12 // indirect
-	github.com/klauspost/compress v1.20.3 // indirect
+	github.com/klauspost/compress v1.20.4 // indirect
 	github.com/klauspost/cpuid/v2 v2.4.0 // indirect
 	github.com/leodido/go-urn v1.5.0 // indirect
 	github.com/mattn/go-colorable v0.1.15 // indirect

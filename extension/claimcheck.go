@@ -177,9 +177,8 @@ func (e *Extension) newClaims(ctx context.Context) (*broker.Claims, error) {
 // troveClaims is the claim store on trove. A payload is compressed (zstd,
 // when that makes it smaller), then sealed with AES-256-GCM under its
 // tenant's key, by trove's own middleware, which it applies itself rather
-// than registering on t: t may be the app's shared trove, and trove's
-// facade unwraps a read in the order it wraps a write, which would try to
-// decompress before decrypting.
+// than registering on t: t may be the app's shared trove, and the app's
+// other objects are not the claim-check's to compress or seal.
 type troveClaims struct {
 	t        *trove.Trove
 	bucket   string
