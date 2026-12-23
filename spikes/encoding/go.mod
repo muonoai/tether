@@ -7,7 +7,7 @@ toolchain go1.27.5
 require (
 	github.com/muonoai/tether v0.0.0-20261103070251-dfbb7f875be9
 	github.com/nats-io/nats-server/v2 v2.15.4
-	github.com/nats-io/nats.go v1.55.0
+	github.com/nats-io/nats.go v1.56.0
 )
 
 require (

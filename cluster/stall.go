@@ -32,7 +32,7 @@ const (
 	// ignores, or it was lost on a route) gets no heartbeats either, and
 	// nats.go pulls again only after two are missed: then the ordered
 	// consumer recreates itself and pulls anew. Left to nats.go the heartbeat
-	// is 5 s (v1.55.0, jetstream/ordered.go:257 and :263), so such a consumer
+	// is 5 s (v1.56.0, jetstream/ordered.go:257 and :263), so such a consumer
 	// delivers nothing for 10 s; up to v1.54.0 it was half the 30 s pull
 	// expiry, and that made 30 s. At 1 s it is about 2 s: a replay is short
 	// and its stall watch (defaultReplayStallAfter) sits under the broker's

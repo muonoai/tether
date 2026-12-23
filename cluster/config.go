@@ -61,7 +61,11 @@ type Config struct {
 	Cell string `yaml:"cell" json:"cell"`
 	// Mode is "embedded" (the default) or "external".
 	Mode string `yaml:"mode" json:"mode"`
-	// URLs are the NATS servers to connect to in external mode.
+	// URLs are the NATS servers to connect to in external mode. List every
+	// server: over TLS, a nats-server before 2.12 does not tell a client about
+	// the others, so a node given one URL would have nothing to fail over to.
+	// One tls:// URL asks for TLS from all of them. Name a TLS server by a
+	// name its certificate holds.
 	URLs []string `yaml:"urls" json:"urls"`
 	// Embedded configures the in-process server in embedded mode.
 	Embedded EmbeddedConfig `yaml:"embedded" json:"embedded"`

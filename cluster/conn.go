@@ -166,6 +166,11 @@ func Connect(ctx context.Context, cfg Config, logger *slog.Logger) (*Conn, error
 			"replicas", c.replicas, "discovered", len(nc.DiscoveredServers()))
 	}
 
+	if knowsOneServer(cfg, nc) {
+		logger.Warn("cluster: this node knows only one server of a clustered nats and has none to fail over to; list every server in cluster.urls",
+			"url", nc.ConnectedUrlRedacted())
+	}
+
 	return c, nil
 }
 
@@ -330,6 +335,16 @@ func clustered(cfg Config, nc *nats.Conn) bool {
 	}
 
 	return nc.ConnectedClusterName() != ""
+}
+
+// knowsOneServer reports whether an external connection to a NATS cluster
+// knows no server but the one it is on. The cluster may advertise nothing, or
+// the connection is TLS and the server older than nats-server 2.12: nats.go
+// does not use the server list it reads before the handshake (since v1.56.0),
+// and such a server sends no other until its cluster changes. NoDiscovery asks
+// for that, so it does not count.
+func knowsOneServer(cfg Config, nc *nats.Conn) bool {
+	return cfg.Mode == ModeExternal && !cfg.NoDiscovery && clustered(cfg, nc) && len(nc.Servers()) == 1
 }
 
 // remaining is the time left on ctx, or connectWait without a deadline.
