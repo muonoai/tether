@@ -23,7 +23,7 @@ require (
 	github.com/xraph/grove/drivers/pgdriver v1.10.3
 	github.com/xraph/grove/drivers/sqlitedriver v1.10.3
 	github.com/xraph/grove/extension v1.10.5
-	github.com/xraph/keysmith v1.9.3
+	github.com/xraph/keysmith v1.10.0
 	github.com/xraph/ledger v1.9.5
 	github.com/xraph/trove v1.8.6
 	github.com/xraph/trove/drivers/s3driver v1.8.6

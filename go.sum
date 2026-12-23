@@ -502,8 +502,8 @@ github.com/xraph/grove/kv v1.10.2 h1:3ic9NWFSGLmcxmy+eHw9t0HrU4WCGnTsSdn56rabS1U
 github.com/xraph/grove/kv v1.10.2/go.mod h1:qW3j9k8OV14itMSQTLpC/INh35HL5ppWRknzUNas2/o=
 github.com/xraph/grove/kv/drivers/redisdriver v1.10.2 h1:o82/hCBDJlFmu9ICozAcrnc8piObjN0W7rqTHX6MygE=
 github.com/xraph/grove/kv/drivers/redisdriver v1.10.2/go.mod h1:4mAi3I+9Li2zNaBXa2TGUf9aGHlGAAvdbE6WdkfqyZg=
-github.com/xraph/keysmith v1.9.3 h1:UFDRbNihA2HC4l62UMHKHT+slTya+rHGzQWCxSPLPrY=
-github.com/xraph/keysmith v1.9.3/go.mod h1:NKb+Mg/mrAgeJCXmXDTn8GX8lZku5IroNxujuFbQfxU=
+github.com/xraph/keysmith v1.10.0 h1:XGfObl33vWFNywRqS1uDQ6WptpSVJzuTJlivtk20KYw=
+github.com/xraph/keysmith v1.10.0/go.mod h1:zBq0PA6mNYbKEz2lr3DJn6KUPZvrOQXVuBY6FqwaoTA=
 github.com/xraph/ledger v1.9.5 h1:JULEHjvcK9SeeFpJVJX88y/wHpRyGrQ5TYvwWQvyH68=
 github.com/xraph/ledger v1.9.5/go.mod h1:TJydNWRM3xaJ/30AOvW315bs3X8RbWSS8BU0PtyM91A=
 github.com/xraph/trove v1.8.6 h1:UC9eP6d/ALIrIPp+3fpEpeahbN2Lemu5BMKXz/T8UOQ=
