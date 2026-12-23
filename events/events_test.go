@@ -154,9 +154,11 @@ type message struct {
 	Payload string
 }
 
-// client is a 5.0 test client with what it receives.
+// client is a 5.0 test client with what it receives. conn is set by
+// connectTLS only.
 type client struct {
 	*paho.Client
+	conn        net.Conn
 	msgs        <-chan message
 	disconnects <-chan *paho.Disconnect
 }
