@@ -232,14 +232,25 @@ func readerConfig(tenant string, pos uint64) jetstream.ConsumerConfig {
 }
 
 // appendDuring appends n messages through app, waiting through the stream's
-// leader election, and returns their sequences.
+// leader election, and returns their sequences. nats.go gives up on a publish
+// nobody answers after about half a second and an election can take longer,
+// so an unanswered append is sent again under the same message ID, as Append's
+// callers must: one that was stored after all is not stored twice.
 func appendDuring(t *testing.T, app *Log, n int) []uint64 {
 	t.Helper()
 
 	out := make([]uint64, 0, n)
 
 	for i := range n {
-		seq, _, err := app.Append(tctx(t, 30*time.Second), LogMessage{Tenant: testTenant, Topic: fmt.Sprintf("after/%d", i), QoS: 1}, "")
+		var seq uint64
+
+		msg := LogMessage{Tenant: testTenant, Topic: fmt.Sprintf("after/%d", i), QoS: 1}
+
+		err := retryUnanswered(tctx(t, 30*time.Second), func(ctx context.Context) (err error) {
+			seq, _, err = app.Append(ctx, msg, fmt.Sprintf("after-%d", i))
+
+			return err
+		})
 		if err != nil {
 			t.Fatalf("append %d after the kill: %v", i, err)
 		}
@@ -248,6 +259,50 @@ func appendDuring(t *testing.T, app *Log, n int) []uint64 {
 	}
 
 	return out
+}
+
+// appendDuring outlasts a log that leaves appends unanswered for longer than
+// nats.go retries them. A stream that does not exist yet answers as one
+// without a leader does: not at all.
+func TestAppendDuringOutlastsUnansweredAppends(t *testing.T) {
+	cl := clustertest.StartCluster(t, 1)
+
+	cfg := DefaultConfig()
+	cfg.Enabled = true
+	cfg.NodeID = "n1"
+	cfg.Cell = "c1"
+	cfg.Mode = ModeExternal
+	cfg.URLs = cl.URLs()
+	cfg.NoDiscovery = true
+	cfg.Replicas = 1
+
+	c, err := Connect(tctx(t, 20*time.Second), cfg, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(c.Close)
+
+	l := NewLog(c, cfg)
+
+	if _, _, err := l.Append(tctx(t, 10*time.Second), LogMessage{Tenant: testTenant, Topic: "early", QoS: 1}, ""); !errors.Is(err, jetstream.ErrNoStreamResponse) {
+		t.Fatalf("an append nobody answers gave %v, want ErrNoStreamResponse", err)
+	}
+
+	provisioned := make(chan error, 1)
+	ctx := tctx(t, 30*time.Second)
+
+	time.AfterFunc(1500*time.Millisecond, func() { provisioned <- Provision(ctx, c, cfg, time.Hour) })
+
+	got := appendDuring(t, l, 3)
+
+	if err := <-provisioned; err != nil {
+		t.Fatal(err)
+	}
+
+	if want := []uint64{1, 2, 3}; !slices.Equal(got, want) {
+		t.Fatalf("appended at %v, want %v", got, want)
+	}
 }
 
 // CHAOS-2. A reader whose consumer reset meets a consumer placed on the dead
