@@ -376,7 +376,15 @@ func (s *Sessions) readMsg(ctx context.Context, h *sessionHandles, key string) (
 		return msgRead{}, fmt.Errorf("cluster: read session: %w", err)
 	}
 
-	reply, err := s.c.nc.RequestWithContext(ctx, h.getMsg, body)
+	var reply *nats.Msg
+
+	err = retryUnanswered(ctx, func(actx context.Context) error {
+		var rerr error
+
+		reply, rerr = s.c.nc.RequestWithContext(actx, h.getMsg, body)
+
+		return rerr
+	})
 	if err != nil {
 		return msgRead{}, s.wrapErr("read session", err)
 	}
@@ -1029,10 +1037,13 @@ func (s *Sessions) scan(ctx context.Context, filter, op string, keep func(*Sessi
 		return nil, err
 	}
 
-	w, err := h.kv.Watch(ctx, filter, jetstream.IgnoreDeletes())
+	w, end, err := openWatch(ctx, ctx, s.stopWatcher, func(wctx context.Context) (jetstream.KeyWatcher, error) {
+		return h.kv.Watch(wctx, filter, jetstream.IgnoreDeletes())
+	})
 	if err != nil {
 		return nil, s.wrapErr(op, err)
 	}
+	defer end()
 	defer s.stopWatcher(w)
 
 	var out []SessionEntry
