@@ -168,7 +168,8 @@ tether:
   #     password: ""
   #     insecure: false
   #
-  #   # external connects to NATS you run (3 or 5 JetStream servers).
+  #   # external connects to NATS you run (3 or 5 JetStream servers). List
+  #   # every server. One tls:// URL asks for TLS from all of them.
   #   # mode: external
   #   # urls: ["nats://nats-1:4222", "nats://nats-2:4222", "nats://nats-3:4222"]
   #   # credentials: "/etc/tether/nats.creds"

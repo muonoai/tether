@@ -400,15 +400,18 @@ func (l *Log) maxResets() int {
 //
 // pumpMsgs stops msgs itself, on the goroutine that reads it, once it has
 // taken it from own: nats.go's ordered iterator is not safe to Stop from
-// another goroutine while Next is recreating its consumer (the race detector
-// catches jetstream/ordered.go:331 against :370, and the pull iterator's
-// heartbeat timer), and a short pull heartbeat makes such recreates common. A
-// stopper that finds the iterator taken only closes stop; Next then returns
-// through its context. If the stopper took it first, pumpMsgs reads nothing.
+// another goroutine while Next is recreating its consumer, and a short pull
+// heartbeat makes such recreates common. Up to nats.go v1.54.0 that was a
+// data race the race detector caught. Since v1.55.0 it takes the lock on both
+// sides (v1.56.0, jetstream/ordered.go:357 and :367), but a Stop that lands
+// during the recreate still ends only the old iterator, and Next goes on with
+// the new one. A stopper that finds the iterator taken only closes stop; Next then
+// returns through its context. If the stopper took it first, pumpMsgs reads
+// nothing.
 //
 // The context does not reach a recreate in progress: nats.go's reset retries
 // with backoff until its MaxResetAttempts run out, and only Stop on the
-// iterator would cut that short (jetstream/ordered.go:589-597). So pumpMsgs
+// iterator would cut that short (jetstream/ordered.go:561-567). So pumpMsgs
 // returns promptly after stop only with finite reset attempts
 // (consumerResetAttempts is 1); with nats.go's endless loop (-1) a consumer
 // that cannot be recreated keeps it running for good.

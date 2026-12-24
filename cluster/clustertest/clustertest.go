@@ -65,6 +65,15 @@ func Start(t testing.TB, n int) []string {
 func StartCluster(t testing.TB, n int) *Cluster {
 	t.Helper()
 
+	return StartClusterWith(t, n, nil)
+}
+
+// StartClusterWith is StartCluster with each server's options passed through
+// edit before it starts, for tests that need TLS, say. A nil edit changes
+// nothing.
+func StartClusterWith(t testing.TB, n int, edit func(*server.Options)) *Cluster {
+	t.Helper()
+
 	if n < 1 {
 		t.Fatalf("clustertest: need at least one server, got %d", n)
 	}
@@ -95,6 +104,10 @@ func StartCluster(t testing.TB, n int) *Cluster {
 					opts.Routes = append(opts.Routes, mustRoute(t, p))
 				}
 			}
+		}
+
+		if edit != nil {
+			edit(opts)
 		}
 
 		s, err := server.NewServer(opts)

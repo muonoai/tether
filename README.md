@@ -6,7 +6,7 @@
 
 Tether is a multi-tenant MQTT broker for Go. Every client that connects is resolved to a tenant, devices sign in with [Keysmith](https://github.com/xraph/keysmith) keys, and [Warden](https://github.com/xraph/warden) roles decide which topics each one can publish and subscribe to. Client IDs and topics are namespaced per tenant on the server, so two of your customers can both use `sensors/pump-1/up` without ever seeing each other's messages, and revoking a key or narrowing a role takes effect on connections that are already open. You can run it as a single binary or mount it in your own [Forge](https://github.com/xraph/forge) app as an extension, with [mochi-mqtt](https://github.com/mochi-mqtt/server) doing the protocol work underneath.
 
-[![Go 1.26+](https://img.shields.io/badge/Go-1.26%2B-00ADD8?logo=go&logoColor=white)](https://go.dev/dl/) [![CI](https://github.com/muonoai/tether/actions/workflows/ci.yml/badge.svg)](https://github.com/muonoai/tether/actions/workflows/ci.yml)
+[![Go 1.27+](https://img.shields.io/badge/Go-1.27%2B-00ADD8?logo=go&logoColor=white)](https://go.dev/dl/) [![CI](https://github.com/muonoai/tether/actions/workflows/ci.yml/badge.svg)](https://github.com/muonoai/tether/actions/workflows/ci.yml)
 
 [Quick start](#quick-start) · [Features](#why-tether) · [Tenants and devices](#tenants-devices-and-roles) · [JWT clients](#users-and-apps-over-jwt) · [Forge](#use-it-with-forge) · [Cells](#run-a-cell) · [Configuration](#configuration) · [Status](#status) · [FAQ](#faq)
 
@@ -14,7 +14,7 @@ Tether hasn't had a release yet. The broker runs on one node or as a cell of sev
 
 ## Quick start
 
-You need [Go 1.26 or later](https://go.dev/dl/). Build the server and give it an admin token:
+You need [Go 1.27 or later](https://go.dev/dl/). Build the server and give it an admin token:
 
 ```bash
 git clone https://github.com/muonoai/tether.git
@@ -290,6 +290,10 @@ tether:
 ```
 
 You give every node the same block and its own ID. With `TETHER_NODE_ID` the file can be identical on every pod, and each pod sets the variable. On start, each node creates or updates the cell's streams and buckets (`TETHER_LOG_PROD`, `TETHER_CTL_PROD` and three KV buckets), with three replicas once NATS has three servers. Their subjects aren't namespaced by cell, so if you run more than one cell, give each its own NATS account.
+
+List every server in `urls`, even though NATS can tell a client about the rest of its cluster. Over TLS that only works from NATS 2.12 on. With an older server and one URL, the node would have nothing to fail over to, and a new cell would get one replica instead of three. A node that ends up knowing one server of a cluster logs a warning at start.
+
+For TLS, write the URLs as `tls://`. One is enough to ask for TLS from every server in the list, so don't mix in one that only speaks plain text. Name each server by a host name or IP its certificate holds. Tether checks the certificate against the system's trusted roots, so with a private CA, add that CA to the host or image. If your servers don't have TLS, keep `nats://`: a node told to use TLS won't connect without it.
 
 `log_max_age` is how long JetStream keeps a QoS 1 or 2 message for a session that's offline, 7 days by default. Keep `broker.max_session_expiry` at or under it. A session that stays away longer still has its subscriptions when it comes back, but the messages older than the log's age are gone, and Tether logs a warning at start when the two don't line up.
 

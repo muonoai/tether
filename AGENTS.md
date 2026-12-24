@@ -2,7 +2,7 @@
 
 Tether is a multi-tenant MQTT broker in the xraph forgery stack. You import it as a library, and a Forge extension (under `extension/`) mounts it in a Forge app. It embeds mochi-mqtt for the protocol, keysmith for device keys and warden for topic permissions. The design lives in `_project_files/TETHER-DESIGN.md`, and when this file and the design disagree, the design wins. Git ignores `_project_files/`, so a fresh clone doesn't have it: ask for a copy before you change anything the design covers.
 
-Module path: `github.com/muonoai/tether`. One `go.mod` covers the repo. It's `go 1.26.0` with `toolchain go1.26.9`, and the license is MIT with Rex Raphael as the copyright holder, which is what every new package in the stack gets.
+Module path: `github.com/muonoai/tether`. One `go.mod` covers the repo. It's `go 1.27.0` with `toolchain go1.27.5`, and the license is MIT with Rex Raphael as the copyright holder, which is what every new package in the stack gets.
 
 ## Commands
 
@@ -27,7 +27,7 @@ docker stop tether-test-pg
 
 The Makefile wraps the same things: `make test`, `make test-race`, `make vet`, `make lint`, `make fmt`, `make check` and `make coverage`. `go build -o tether ./cmd/tether` builds the standalone server (see `cmd/tether/llm.txt`); the binary is gitignored.
 
-CI is `.github/workflows/ci.yml`. It calls the shared `xraph/workflows` `go-ci.yml@v1` with Go 1.26 on ubuntu, and adds a goimports format check on top.
+CI is `.github/workflows/ci.yml`. It calls the shared `xraph/workflows` `go-ci.yml@v1` with Go 1.27 on ubuntu, and adds a goimports format check on top.
 
 ## Layout
 
