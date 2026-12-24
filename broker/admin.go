@@ -616,8 +616,7 @@ func (b *Broker) pruneSession(srv *mqtt.Server, st *clientState) {
 
 		// What processPuback does for an acknowledged message, with the
 		// storage hook's drop in place of completion.
-		if cl.State.Inflight.Delete(pk.PacketID) {
-			cl.State.Inflight.IncreaseSendQuota()
+		if cl.State.Inflight.Drop(pk.PacketID) {
 			atomic.AddInt64(&srv.Info.Inflight, -1)
 
 			if b.storage != nil {

@@ -267,10 +267,10 @@ func TestServerAddListenersFromConfig(t *testing.T) {
 	s.Log = logger
 
 	lc := []listeners.Config{
-		{Type: listeners.TypeTCP, ID: "tcp", Address: ":1883"},
-		{Type: listeners.TypeWS, ID: "ws", Address: ":1882"},
-		{Type: listeners.TypeHealthCheck, ID: "health", Address: ":1881"},
-		{Type: listeners.TypeSysInfo, ID: "info", Address: ":1880"},
+		{Type: listeners.TypeTCP, ID: "tcp", Address: "127.0.0.1:0"},
+		{Type: listeners.TypeWS, ID: "ws", Address: "127.0.0.1:0"},
+		{Type: listeners.TypeHealthCheck, ID: "health", Address: "127.0.0.1:0"},
+		{Type: listeners.TypeSysInfo, ID: "info", Address: "127.0.0.1:0"},
 		{Type: listeners.TypeUnix, ID: "unix", Address: "mochi.sock"},
 		{Type: listeners.TypeMock, ID: "mock", Address: "0"},
 		{Type: "unknown", ID: "unknown"},
@@ -281,16 +281,16 @@ func TestServerAddListenersFromConfig(t *testing.T) {
 	require.Equal(t, 6, s.Listeners.Len())
 
 	tcp, _ := s.Listeners.Get("tcp")
-	require.Equal(t, "[::]:1883", tcp.Address())
+	require.NotEqual(t, "127.0.0.1:0", tcp.Address()) // the port it bound
 
 	ws, _ := s.Listeners.Get("ws")
-	require.Equal(t, ":1882", ws.Address())
+	require.Equal(t, "127.0.0.1:0", ws.Address())
 
 	health, _ := s.Listeners.Get("health")
-	require.Equal(t, ":1881", health.Address())
+	require.Equal(t, "127.0.0.1:0", health.Address())
 
 	info, _ := s.Listeners.Get("info")
-	require.Equal(t, ":1880", info.Address())
+	require.Equal(t, "127.0.0.1:0", info.Address())
 
 	unix, _ := s.Listeners.Get("unix")
 	require.Equal(t, "mochi.sock", unix.Address())
@@ -1500,16 +1500,16 @@ func TestServerProcessPacketAndNextImmediate(t *testing.T) {
 	require.Equal(t, int64(1), atomic.LoadInt64(&s.Info.Inflight))
 	require.Equal(t, int32(5), cl.State.Inflight.sendQuota)
 
-	go func() {
-		err := s.processPacket(cl, *packets.TPacketData[packets.Publish].Get(packets.TPublishBasic).Packet)
-		require.NoError(t, err)
-		_ = w.Close()
-	}()
-
-	buf, err := io.ReadAll(r)
+	err := s.processPacket(cl, *packets.TPacketData[packets.Publish].Get(packets.TPublishBasic).Packet)
 	require.NoError(t, err)
+
+	buf := make([]byte, len(packets.TPacketData[packets.Publish].Get(packets.TPublishQos1).RawBytes))
+	_, err = io.ReadFull(r, buf) // WriteLoop sends it
+	require.NoError(t, err)
+	_ = w.Close()
 	require.Equal(t, packets.TPacketData[packets.Publish].Get(packets.TPublishQos1).RawBytes, buf)
-	require.Equal(t, int64(0), atomic.LoadInt64(&s.Info.Inflight))
+	require.Equal(t, int64(1), atomic.LoadInt64(&s.Info.Inflight)) // in flight until it is acknowledged
+	require.Equal(t, 1, cl.State.Inflight.Len())
 	require.Equal(t, int32(4), cl.State.Inflight.sendQuota)
 }
 

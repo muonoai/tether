@@ -149,6 +149,7 @@ type ClientState struct {
 	Subscriptions   *Subscriptions       // a map of the subscription filters a client maintains
 	disconnected    int64                // the time the client disconnected in unix time, for calculating expiry
 	outbound        chan *packets.Packet // queue for pending outbound packets
+	quotaReady      chan struct{}        // tells WriteLoop to look at the inflights queued for send quota
 	endOnce         sync.Once            // only end once
 	isTakenOver     atomic.Bool          // used to identify orphaned clients
 	packetID        uint32               // the current highest packetID
@@ -172,6 +173,7 @@ func newClient(c net.Conn, o *ops) *Client {
 			cancelOpen:    cancel,
 			Keepalive:     defaultKeepalive,
 			outbound:      make(chan *packets.Packet, o.options.Capabilities.MaximumClientWritesPending),
+			quotaReady:    make(chan struct{}, 1),
 		},
 		Properties: ClientProperties{
 			ProtocolVersion: defaultClientProtocolVersion, // default protocol version
@@ -195,13 +197,51 @@ func (cl *Client) WriteLoop() {
 	for {
 		select {
 		case pk := <-cl.State.outbound:
-			if err := cl.WritePacket(*pk); err != nil {
-				// TODO : Figure out what to do with error
-				cl.ops.log.Debug("failed publishing packet", "error", err, "client", cl.ID, "packet", pk)
+			cl.writeOutbound(pk)
+		case <-cl.State.quotaReady:
+			// What outbound holds has its quota, and is older than the queue.
+			for range len(cl.State.outbound) {
+				cl.writeOutbound(<-cl.State.outbound)
 			}
-			atomic.AddInt32(&cl.State.outboundQty, -1)
+			cl.sendQueued()
 		case <-cl.State.open.Done():
 			return
+		}
+	}
+}
+
+// writeOutbound writes one packet of the outbound channel.
+func (cl *Client) writeOutbound(pk *packets.Packet) {
+	if err := cl.WritePacket(*pk); err != nil {
+		// TODO : Figure out what to do with error
+		cl.ops.log.Debug("failed publishing packet", "error", err, "client", cl.ID, "packet", pk)
+		cl.wakeQueue() // a hook may have dropped the packet and returned its quota
+	}
+	atomic.AddInt32(&cl.State.outboundQty, -1)
+}
+
+// wakeQueue has WriteLoop send what the send quota allows of the queued inflights.
+func (cl *Client) wakeQueue() {
+	if !cl.State.Inflight.waiting() {
+		return
+	}
+
+	select {
+	case cl.State.quotaReady <- struct{}{}:
+	default: // it is told already
+	}
+}
+
+// sendQueued sends the queued inflights, oldest first, while there is send quota.
+func (cl *Client) sendQueued() {
+	for !cl.Closed() {
+		pk, ok := cl.State.Inflight.takeQueued()
+		if !ok {
+			return
+		}
+
+		if err := cl.WritePacket(pk); err != nil {
+			cl.ops.log.Debug("failed publishing queued packet", "error", err, "client", cl.ID, "packet", pk)
 		}
 	}
 }
@@ -301,16 +341,24 @@ func (cl *Client) NextPacketID() (i uint32, err error) {
 }
 
 // ResendInflightMessages attempts to resend any pending inflight messages to connected clients.
+// Those over the client's receive maximum are queued, and sent as it acknowledges the others.
 func (cl *Client) ResendInflightMessages(force bool) error {
+	defer func() {
+		cl.State.Inflight.release()
+		cl.wakeQueue()
+	}()
+
 	if cl.State.Inflight.Len() == 0 {
 		return nil
 	}
 
-	for _, tk := range cl.State.Inflight.GetAll(false) {
-		if tk.FixedHeader.Type == packets.Publish {
-			tk.FixedHeader.Dup = true // [MQTT-3.3.1-1] [MQTT-3.3.1-3]
-		}
+	send, queued := cl.State.Inflight.resume()
+	for _, tk := range queued {
+		tk.Expiry = 0
+		cl.ops.hooks.OnQosPublish(cl, tk, tk.Created, 0)
+	}
 
+	for _, tk := range send {
 		cl.ops.hooks.OnQosPublish(cl, tk, tk.Created, 0)
 		err := cl.WritePacket(tk)
 		if err != nil {
@@ -349,12 +397,16 @@ func (cl *Client) ClearExpiredInflights(now, maximumExpiry int64) []uint16 {
 		enforced := maximumExpiry > 0 && now-tk.Created > maximumExpiry
 
 		if expired || enforced {
-			if ok := cl.State.Inflight.Delete(tk.PacketID); ok {
+			if ok := cl.State.Inflight.Drop(tk.PacketID); ok {
 				cl.ops.hooks.OnQosDropped(cl, tk)
 				atomic.AddInt64(&cl.ops.info.Inflight, -1)
 				deleted = append(deleted, tk.PacketID)
 			}
 		}
+	}
+
+	if len(deleted) > 0 {
+		cl.wakeQueue()
 	}
 
 	return deleted

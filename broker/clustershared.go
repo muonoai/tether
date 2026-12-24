@@ -1041,9 +1041,8 @@ func (n *clusterNode) shareWriteFailed(nsID string, s *session, cl *mqtt.Client,
 			s.mu.Unlock()
 		}
 
-		if cl.State.Inflight.Delete(pk.PacketID) {
+		if cl.State.Inflight.Drop(pk.PacketID) {
 			atomic.AddInt64(&n.mochi.Info.Inflight, -1)
-			cl.State.Inflight.IncreaseSendQuota()
 		}
 	}
 

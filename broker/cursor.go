@@ -1289,9 +1289,8 @@ func (n *clusterNode) discardOversized(cl *mqtt.Client, pk packets.Packet) {
 		return
 	}
 
-	if cl.State.Inflight.Delete(pk.PacketID) {
+	if cl.State.Inflight.Drop(pk.PacketID) {
 		atomic.AddInt64(&n.mochi.Info.Inflight, -1)
-		cl.State.Inflight.IncreaseSendQuota()
 	}
 
 	if _, tagged := seqOf(pk); !tagged {
