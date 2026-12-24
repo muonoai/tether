@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/muonoai/tether"
@@ -176,6 +177,22 @@ func tally(ms ...*member) map[string]int {
 	return out
 }
 
+// waitPulls waits until n pulls wait on the group's consumer name.
+func waitPulls(t *testing.T, l *Log, name string, n int) {
+	t.Helper()
+
+	st, err := l.stream(tctx(t, 10*time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	waitFor(t, fmt.Sprintf("%d pulls on %s", n, name), 10*time.Second, func() bool {
+		cons, err := st.Consumer(tctx(t, 5*time.Second), name)
+
+		return err == nil && cons.CachedInfo().NumWaiting >= n
+	})
+}
+
 func appendN(t *testing.T, l *Log, prefix string, n int) {
 	t.Helper()
 
@@ -193,6 +210,9 @@ func TestSharedGroupOneDeliveryAcrossNodes(t *testing.T) {
 	mustJoin(t, nodes[0].sh, "t1", "g", "s/#", a)
 	mustJoin(t, nodes[1].sh, "t1", "g", "s/#", b)
 
+	// Join does not wait for the node's first pull. If one node pulled alone
+	// while the messages came, it would rightly get them all.
+	waitPulls(t, nodes[2].log, sharedName("t1", "g", "s/#"), 2)
 	appendN(t, nodes[2].log, "s/", 100)
 
 	waitFor(t, "100 deliveries", 20*time.Second, func() bool { return a.count()+b.count() >= 100 })
@@ -663,7 +683,9 @@ func TestSharedConsumerRecreated(t *testing.T) {
 }
 
 // A fetch on a consumer deleted before it started fails in a way the pull
-// loop takes as "gone", so it makes the consumer again.
+// loop takes as "gone", so it makes the consumer again. A pull the server
+// takes while it is still removing the consumer runs out with no error
+// instead; the loop then fetches again, and so does the test.
 func TestSharedFetchOnDeletedConsumer(t *testing.T) {
 	nodes := startShared(t, 1, 5*time.Second)
 
@@ -681,17 +703,23 @@ func TestSharedFetchOnDeletedConsumer(t *testing.T) {
 		t.Fatal(derr)
 	}
 
-	batch, err := cons.Fetch(1, jetstream.FetchMaxWait(time.Second))
-	if err == nil {
-		for range batch.Messages() {
-			t.Fatal("a message from a deleted consumer")
+	for deadline := time.Now().Add(15 * time.Second); ; {
+		batch, err := cons.Fetch(1, jetstream.FetchMaxWait(time.Second))
+		if err == nil {
+			for range batch.Messages() {
+				t.Fatal("a message from a deleted consumer")
+			}
+
+			err = batch.Error()
 		}
 
-		err = batch.Error()
-	}
+		if consumerGone(err) {
+			return
+		}
 
-	if !consumerGone(err) {
-		t.Fatalf("fetch on a deleted consumer: %v, not taken as gone", err)
+		if (err != nil && !errors.Is(err, nats.ErrTimeout)) || time.Now().After(deadline) {
+			t.Fatalf("fetch on a deleted consumer: %v, not taken as gone", err)
+		}
 	}
 }
 
