@@ -10,10 +10,11 @@ import (
 	"time"
 
 	"github.com/eclipse/paho.golang/paho"
-	mqtt "github.com/mochi-mqtt/server/v2"
 	"github.com/mochi-mqtt/server/v2/packets"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	mqtt "github.com/muonoai/tether/internal/mochi"
 
 	"github.com/muonoai/tether/acl"
 	"github.com/muonoai/tether/auth"

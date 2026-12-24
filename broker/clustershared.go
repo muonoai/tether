@@ -11,8 +11,9 @@ import (
 	"sync/atomic"
 	"time"
 
-	mqtt "github.com/mochi-mqtt/server/v2"
 	"github.com/mochi-mqtt/server/v2/packets"
+
+	mqtt "github.com/muonoai/tether/internal/mochi"
 
 	"github.com/muonoai/tether/cluster"
 	"github.com/muonoai/tether/subject"

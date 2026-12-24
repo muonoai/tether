@@ -5,8 +5,9 @@ import (
 	"errors"
 	"log/slog"
 
-	mqtt "github.com/mochi-mqtt/server/v2"
 	"github.com/mochi-mqtt/server/v2/packets"
+
+	mqtt "github.com/muonoai/tether/internal/mochi"
 )
 
 // ErrNotEntitled is what an Entitlement wraps when a tenant's plan does not

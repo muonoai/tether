@@ -9,10 +9,11 @@ import (
 	"sync/atomic"
 	"time"
 
-	mqtt "github.com/mochi-mqtt/server/v2"
 	"github.com/mochi-mqtt/server/v2/packets"
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
+
+	mqtt "github.com/muonoai/tether/internal/mochi"
 
 	"github.com/muonoai/tether"
 	"github.com/muonoai/tether/cluster"

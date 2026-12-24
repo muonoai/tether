@@ -9,7 +9,7 @@ import (
 	"os"
 	"syscall"
 
-	mqtt "github.com/mochi-mqtt/server/v2"
+	mqtt "github.com/muonoai/tether/internal/mochi"
 )
 
 // newMochiLogger returns the logger mochi gets: log, with the warning mochi's

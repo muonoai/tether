@@ -17,9 +17,10 @@ import (
 
 	"github.com/eclipse/paho.golang/packets"
 	"github.com/eclipse/paho.golang/paho"
-	mqtt "github.com/mochi-mqtt/server/v2"
 	"github.com/nats-io/nats-server/v2/server"
 	"github.com/stretchr/testify/require"
+
+	mqtt "github.com/muonoai/tether/internal/mochi"
 
 	"github.com/muonoai/tether/acl"
 	"github.com/muonoai/tether/auth"
