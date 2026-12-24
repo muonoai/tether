@@ -17,6 +17,7 @@ import (
 
 	"github.com/eclipse/paho.golang/packets"
 	"github.com/eclipse/paho.golang/paho"
+	pahov3packets "github.com/eclipse/paho.mqtt.golang/packets"
 	mqtt "github.com/mochi-mqtt/server/v2"
 	"github.com/nats-io/nats-server/v2/server"
 	"github.com/stretchr/testify/require"
@@ -1655,4 +1656,76 @@ func TestPublishTooLargeForCellRefused(t *testing.T) {
 	require.Error(t, err)
 	require.NotNil(t, ca)
 	require.Equal(t, byte(0x95), ca.ReasonCode)
+}
+
+// lockedBuffer collects a broker's log for a test to read.
+type lockedBuffer struct {
+	mu sync.Mutex
+	b  strings.Builder
+}
+
+func (l *lockedBuffer) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	return l.b.Write(p)
+}
+
+func (l *lockedBuffer) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	return l.b.String()
+}
+
+// A log stream at its consumer limit has no room for the reader of another
+// tenant: that tenant's clients are refused as if the server were unavailable,
+// 0x88 (0x03 on 3.1.1), and the log says why. A tenant the node already reads
+// is not affected, and once the limit is raised the next CONNECT gets in.
+func TestConnectRefusedAtConsumerLimit(t *testing.T) {
+	t1, t2 := newTenant(tenant.Limits{}), newTenant(tenant.Limits{})
+	all := acl.Rules{Publish: []string{"#"}, Subscribe: []string{"#"}}
+	logs := &lockedBuffer{}
+
+	c := startClusterWith(t, 1, testConfig(), map[string]*auth.Identity{"u1": ident(t1, "u1"), "u2": ident(t2, "u2")},
+		fakePerms{rules: map[string]acl.Rules{"u1": all, "u2": all}}, func(b *Broker) {
+			b.log = slog.New(slog.NewTextHandler(logs, nil))
+		})
+
+	limit := func(n int) {
+		t.Helper()
+
+		js := c.conns[0].JS()
+
+		st, err := js.Stream(t.Context(), c.nodes[0].cluster.Config.LogStream())
+		require.NoError(t, err)
+
+		sc := st.CachedInfo().Config
+		sc.MaxConsumers = n
+		_, err = js.UpdateStream(t.Context(), sc)
+		require.NoError(t, err)
+	}
+
+	_, _, err := connect5(t, c.addr(0), "first", "u1", true)
+	require.NoError(t, err)
+
+	limit(1)
+
+	_, ca, err := connect5(t, c.addr(0), "other", "u2", true)
+	require.Error(t, err)
+	require.NotNil(t, ca)
+	require.Equal(t, byte(0x88), ca.ReasonCode)
+	require.Contains(t, logs.String(), "cell is at its NATS consumer limit")
+	require.Contains(t, logs.String(), "err_code=10026")
+
+	_, err = connect311(t, c.addr(0), "other3", "u2", nil)
+	require.ErrorIs(t, err, pahov3packets.ErrorRefusedServerUnavailable)
+
+	_, _, err = connect5(t, c.addr(0), "second", "u1", true)
+	require.NoError(t, err)
+
+	limit(-1)
+
+	_, _, err = connect5(t, c.addr(0), "other", "u2", true)
+	require.NoError(t, err)
 }

@@ -22,6 +22,16 @@ const (
 	// marker an expired key leaves behind. Per-key TTL needs it, and watchers
 	// see the expiry through it.
 	limitMarkerTTL = time.Minute
+	// streamMaxConsumers is the consumer limit of every stream and bucket of
+	// the cell. A node holds one consumer on the log and one on the retained
+	// bucket for each tenant with clients on it, and the log carries the
+	// replays and the shared groups besides, so 10k tenants on 3 nodes come to
+	// 30k on each before those. nats-server 2.15 caps a stream that sets no
+	// limit at 1000 (default_max_consumers), and it reads an unlimited one
+	// (-1) as not set, so only a positive number gets past that. This one is
+	// far above what a cell reaches: at the limit every new tenant is refused,
+	// whoever used the consumers up, so it is no use as a quota.
+	streamMaxConsumers = 1_000_000
 )
 
 // Provision creates the cell's streams and buckets, or updates them to the
@@ -39,6 +49,12 @@ const (
 //   - tether-cursors-<cell>: history 1, MaxAge maxSessionExpiry (the log's
 //     DefaultLogMaxAge when that is 0): a checkpoint older than the log's
 //     messages has nothing left to say.
+//
+// Every one gets a consumer limit of streamMaxConsumers, also one an earlier
+// release made without a limit: JetStream takes the change on an existing
+// stream, consumers and all. A NATS account that allows fewer consumers per
+// stream refuses that, and then the stream is left without a limit of its own,
+// so the account's applies, and Provision logs it at Warn.
 //
 // Every one gets c.Replicas() replicas, except that with automatic replicas
 // (Config.Replicas 0) one that exists with more keeps them: a node that
@@ -64,23 +80,25 @@ func Provision(ctx context.Context, c *Conn, cfg Config, maxSessionExpiry time.D
 
 	streams := []jetstream.StreamConfig{
 		{
-			Name:        cfg.LogStream(),
-			Description: "tether QoS 1 and 2 message log",
-			Subjects:    []string{logSubjects},
-			Storage:     jetstream.FileStorage,
-			Retention:   jetstream.LimitsPolicy,
-			Replicas:    replicas,
-			MaxAge:      maxSessionExpiry,
-			Duplicates:  logDuplicateWindow,
+			Name:         cfg.LogStream(),
+			Description:  "tether QoS 1 and 2 message log",
+			Subjects:     []string{logSubjects},
+			Storage:      jetstream.FileStorage,
+			Retention:    jetstream.LimitsPolicy,
+			Replicas:     replicas,
+			MaxAge:       maxSessionExpiry,
+			Duplicates:   logDuplicateWindow,
+			MaxConsumers: streamMaxConsumers,
 		},
 		{
-			Name:        cfg.ControlStream(),
-			Description: "tether control messages between nodes",
-			Subjects:    []string{ctlSubjects},
-			Storage:     jetstream.FileStorage,
-			Retention:   jetstream.LimitsPolicy,
-			Replicas:    replicas,
-			MaxAge:      controlMaxAge,
+			Name:         cfg.ControlStream(),
+			Description:  "tether control messages between nodes",
+			Subjects:     []string{ctlSubjects},
+			Storage:      jetstream.FileStorage,
+			Retention:    jetstream.LimitsPolicy,
+			Replicas:     replicas,
+			MaxAge:       controlMaxAge,
+			MaxConsumers: streamMaxConsumers,
 		},
 	}
 
@@ -94,14 +112,13 @@ func Provision(ctx context.Context, c *Conn, cfg Config, maxSessionExpiry time.D
 	}
 
 	for _, sc := range streams {
-		err := retryUnanswered(ctx, func(ctx context.Context) error {
-			_, err := c.js.CreateOrUpdateStream(ctx, sc)
-
-			return err
-		})
-		if err != nil {
+		if err := provisionStream(ctx, c, sc); err != nil {
 			return fmt.Errorf("cluster: provision stream %s: %w", sc.Name, err)
 		}
+	}
+
+	if err := checkLimitMarkers(ctx, c); err != nil {
+		return fmt.Errorf("cluster: provision buckets: %w", err)
 	}
 
 	buckets := []jetstream.KeyValueConfig{
@@ -156,17 +173,88 @@ func Provision(ctx context.Context, c *Conn, cfg Config, maxSessionExpiry time.D
 	}
 
 	for _, bc := range buckets {
-		err := retryUnanswered(ctx, func(ctx context.Context) error {
-			_, err := c.js.CreateOrUpdateKeyValue(ctx, bc)
-
-			return err
-		})
-		if err != nil {
+		if err := provisionStream(ctx, c, bucketStream(bc)); err != nil {
 			return fmt.Errorf("cluster: provision bucket %s: %w", bc.Bucket, err)
 		}
 	}
 
 	return nil
+}
+
+// provisionStream creates the stream sc describes, or updates it. An account
+// whose own consumer limit is under sc's refuses the config as over the limit;
+// the stream then goes without one, which leaves the account's in charge.
+func provisionStream(ctx context.Context, c *Conn, sc jetstream.StreamConfig) error {
+	apply := func(ctx context.Context) error {
+		_, err := c.js.CreateOrUpdateStream(ctx, sc)
+
+		return err
+	}
+
+	err := retryUnanswered(ctx, apply)
+	if !isConsumerLimit(err) {
+		return err
+	}
+
+	c.logger.Warn("cluster: the NATS account limits the consumers of a stream; the cell needs one per tenant and node on it, "+
+		"and refuses new tenants at the limit: raise the account's max_consumers if that is too low",
+		"stream", sc.Name, "wanted", sc.MaxConsumers)
+
+	sc.MaxConsumers = -1
+
+	return retryUnanswered(ctx, apply)
+}
+
+// checkLimitMarkers fails when the server is too old for limit markers
+// (before 2.11), which it would otherwise ignore without a word.
+func checkLimitMarkers(ctx context.Context, c *Conn) error {
+	var info *jetstream.AccountInfo
+
+	err := retryUnanswered(ctx, func(ctx context.Context) error {
+		var err error
+
+		info, err = c.js.AccountInfo(ctx)
+
+		return err
+	})
+	if err != nil {
+		return err
+	}
+
+	if info.API.Level < 1 {
+		return jetstream.ErrLimitMarkerTTLNotSupported
+	}
+
+	return nil
+}
+
+// bucketStream is the stream behind the bucket bc describes: what nats.go's
+// CreateOrUpdateKeyValue would make of it, plus the consumer limit, which a
+// KeyValueConfig cannot carry. Setting the limit in a second update instead
+// would drop it to the server's default for a moment every time a node of a
+// running cell starts. Only the fields Provision uses are translated
+// (TestBucketStreamMatchesKeyValue compares the two).
+func bucketStream(bc jetstream.KeyValueConfig) jetstream.StreamConfig {
+	return jetstream.StreamConfig{
+		Name:                   kvStreamPrefix + bc.Bucket,
+		Description:            bc.Description,
+		Subjects:               []string{"$KV." + bc.Bucket + ".>"},
+		Storage:                bc.Storage,
+		Replicas:               bc.Replicas,
+		MaxMsgsPerSubject:      int64(bc.History),
+		MaxAge:                 bc.TTL,
+		MaxMsgs:                -1,
+		MaxBytes:               -1,
+		MaxMsgSize:             -1,
+		MaxConsumers:           streamMaxConsumers,
+		Duplicates:             2 * time.Minute, // the server's own default
+		Discard:                jetstream.DiscardNew,
+		AllowRollup:            true,
+		DenyDelete:             true,
+		AllowDirect:            true,
+		AllowMsgTTL:            bc.LimitMarkerTTL > 0,
+		SubjectDeleteMarkerTTL: bc.LimitMarkerTTL,
+	}
 }
 
 // cursorsMaxAge is how long the cursors bucket keeps a checkpoint nobody
