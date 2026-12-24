@@ -14,6 +14,8 @@ All of it concerns the messages the server holds for a client until they are ack
 4. **Deadlock in `Inflight.NextImmediate`.** It took the read lock twice, and a writer waiting between the two stopped the client for good. It takes it once.
 5. **`Inflight.Drop`** is new: it removes a message the client will never acknowledge and frees its room only if it held some. Tether uses it where it discards messages.
 
+One change does not alter behaviour: where a client is refused because the server is full, the error from sending the refusal is discarded with `_ =`, since the connection closes either way. gosec reports it otherwise.
+
 `server_test.go` differs from upstream in two tests: one expects the behaviour in 1, the other listens on free ports instead of 1883.
 
 ## Dropping the copy

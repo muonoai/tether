@@ -418,9 +418,9 @@ func (s *Server) attachClient(cl *Client, listener string) error {
 	cl.ParseConnect(listener, pk)
 	if atomic.LoadInt64(&s.Info.ClientsConnected) >= s.Options.Capabilities.MaximumClients {
 		if cl.Properties.ProtocolVersion < 5 {
-			s.SendConnack(cl, packets.ErrServerUnavailable, false, nil)
+			_ = s.SendConnack(cl, packets.ErrServerUnavailable, false, nil)
 		} else {
-			s.SendConnack(cl, packets.ErrServerBusy, false, nil)
+			_ = s.SendConnack(cl, packets.ErrServerBusy, false, nil)
 		}
 
 		return packets.ErrServerBusy
