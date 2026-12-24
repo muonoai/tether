@@ -216,6 +216,60 @@ func TestSharedGroupOneDeliveryAcrossNodes(t *testing.T) {
 	t.Logf("a %d, b %d", a.count(), b.count())
 }
 
+// What is published once Join has returned is the group's, also when several
+// nodes join a new group at once: JetStream answers all but the first of
+// their creates before the consumer has a leader.
+func TestSharedJoinThenPublish(t *testing.T) {
+	const (
+		groups = 15
+		each   = 3
+	)
+
+	nodes := startShared(t, 3, 30*time.Second)
+	want := each * len(nodes)
+
+	for i := range groups {
+		m := &member{}
+		tp := fmt.Sprintf("j%d", i)
+
+		var wg sync.WaitGroup
+
+		for n, node := range nodes {
+			wg.Go(func() {
+				leave, err := node.sh.Join("t1", "g", tp+"/#", m.deliver)
+				if err != nil {
+					t.Errorf("join %s on node %d: %v", tp, n, err)
+
+					return
+				}
+
+				t.Cleanup(leave)
+
+				for k := range each {
+					msg := LogMessage{Tenant: "t1", Topic: tp + "/x", Payload: fmt.Appendf(nil, "n%d-%d", n, k), QoS: 1}
+					if _, _, err := node.log.Append(tctx(t, 20*time.Second), msg, ""); err != nil {
+						t.Errorf("append for %s on node %d: %v", tp, n, err)
+					}
+				}
+			})
+		}
+
+		wg.Wait()
+
+		if t.Failed() {
+			return
+		}
+
+		for deadline := time.Now().Add(5 * time.Second); m.count() < want && time.Now().Before(deadline); {
+			time.Sleep(10 * time.Millisecond)
+		}
+
+		if got := tally(m); len(got) != want {
+			t.Fatalf("group %d got %d of the %d messages published after it was joined: %v", i, len(got), want, got)
+		}
+	}
+}
+
 // B's member holds what it is handed. When it is lost (the broker calls done
 // with an error), the messages it held go to A, and so does everything after.
 // When B's whole node is lost (its connection gone, nothing naked), what B
@@ -601,7 +655,7 @@ func TestSharedConsumerRecreated(t *testing.T) {
 	}
 
 	// A message published while the group has no consumer is not the
-	// group's (DeliverNew), so wait for the pull loop's recreate.
+	// group's, so wait for the pull loop's recreate.
 	waitFor(t, "the consumer made again", 15*time.Second, func() bool { return nodes[0].sh.recreated.Load() == 1 })
 
 	mustAppend(t, nodes[0].log, LogMessage{Tenant: "t1", Topic: "r/x", Payload: []byte("back"), QoS: 1})
