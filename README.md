@@ -291,6 +291,10 @@ tether:
 
 You give every node the same block and its own ID. With `TETHER_NODE_ID` the file can be identical on every pod, and each pod sets the variable. On start, each node creates or updates the cell's streams and buckets (`TETHER_LOG_PROD`, `TETHER_CTL_PROD` and three KV buckets), with three replicas once NATS has three servers. Their subjects aren't namespaced by cell, so if you run more than one cell, give each its own NATS account.
 
+List every server in `urls`, even though NATS can tell a client about the rest of its cluster. Over TLS that only works from NATS 2.12 on. With an older server and one URL, the node would have nothing to fail over to, and a new cell would get one replica instead of three. A node that ends up knowing one server of a cluster logs a warning at start.
+
+For TLS, write the URLs as `tls://`. One is enough to ask for TLS from every server in the list, so don't mix in one that only speaks plain text. Name each server by a host name or IP its certificate holds. Tether checks the certificate against the system's trusted roots, so with a private CA, add that CA to the host or image. If your servers don't have TLS, keep `nats://`: a node told to use TLS won't connect without it.
+
 `log_max_age` is how long JetStream keeps a QoS 1 or 2 message for a session that's offline, 7 days by default. Keep `broker.max_session_expiry` at or under it. A session that stays away longer still has its subscriptions when it comes back, but the messages older than the log's age are gone, and Tether logs a warning at start when the two don't line up.
 
 `pull_heartbeat` is how often an idle log reader or control bus hears from its JetStream consumer, 2 s by default. If a pull request goes missing on a busy NATS, the node notices after two missed heartbeats and starts the consumer over, so a lost pull costs about twice this. Lower means quicker recovery and more heartbeat traffic: one message per interval for every tenant with clients on a node. It has to stay at or under 15 s.
