@@ -15,11 +15,12 @@ import (
 	"github.com/eclipse/paho.golang/paho"
 	pahov3packets "github.com/eclipse/paho.mqtt.golang/packets"
 	"github.com/gorilla/websocket"
-	mqtt "github.com/mochi-mqtt/server/v2"
 	"github.com/mochi-mqtt/server/v2/listeners"
 	mochipackets "github.com/mochi-mqtt/server/v2/packets"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	mqtt "github.com/muonoai/tether/internal/mochi"
 
 	"github.com/muonoai/tether/acl"
 	"github.com/muonoai/tether/auth"
