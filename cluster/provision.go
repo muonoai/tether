@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/nats-io/nats.go/jetstream"
@@ -199,9 +200,13 @@ func Provision(ctx context.Context, c *Conn, cfg Config, maxSessionExpiry time.D
 //     over the limit. The stream then goes without one, which leaves the
 //     account's in charge.
 //   - A server that cannot change the consumer limit of an existing stream
-//     (2.11, early 2.12) refuses the config as invalid. The stream then keeps the
-//     limit it has. consumerLimitFor avoids asking for that, but the servers
-//     of a NATS cluster that is being upgraded take turns to answer.
+//     (2.11, early 2.12) refuses the config. The stream then keeps the limit it
+//     has. consumerLimitFor avoids asking for a change there, but while a NATS
+//     cluster is upgraded the servers differ: a new one leads and takes the
+//     change, an old one holds a replica and refuses it, and the two then have
+//     different limits, so that every config is refused by one of them. The
+//     stream works all the same, so the node starts with it as it is, and
+//     Provision logs that at Warn.
 //
 // A node of another release that creates the same stream at the same time asks
 // for a different config, and the server tells the later one that the name is
@@ -237,26 +242,38 @@ func provisionStream(ctx context.Context, c *Conn, sc jetstream.StreamConfig) er
 		err = apply()
 	}
 
-	if isInvalidConfig(err) {
-		have, readErr := consumerLimitOf(ctx, c, sc.Name)
-		if readErr != nil || have == sc.MaxConsumers {
-			return err
-		}
-
-		sc.MaxConsumers = have
-
-		return apply()
+	if !isFixedConsumerLimit(err) {
+		return err
 	}
 
-	return err
+	have, readErr := consumerLimitOf(ctx, c, sc.Name)
+	if readErr != nil {
+		return errors.Join(err, readErr)
+	}
+
+	if have != sc.MaxConsumers {
+		sc.MaxConsumers = have
+
+		if err = apply(); !isFixedConsumerLimit(err) && !isConsumerLimit(err) {
+			return err
+		}
+	}
+
+	c.logger.Warn("cluster: the NATS servers refuse to update a stream because of its consumer limit, so this node starts with the stream as it is; "+
+		"if NATS is being upgraded, restart one tether node once every server is on the new version",
+		"stream", sc.Name, "error", err)
+
+	return nil
 }
 
-// isInvalidConfig reports whether err is JetStream's refusal of a stream
-// config (10052).
-func isInvalidConfig(err error) bool {
+// isFixedConsumerLimit reports whether err is the refusal of a server that
+// cannot change the consumer limit of an existing stream. The code is that of
+// any invalid stream config, so the text has to tell; the releases that send
+// it are out, and later ones do not have it.
+func isFixedConsumerLimit(err error) bool {
 	var api *jetstream.APIError
 
-	return errors.As(err, &api) && api.ErrorCode == codeInvalidConfig
+	return errors.As(err, &api) && api.ErrorCode == codeInvalidConfig && strings.Contains(api.Description, "can not change MaxConsumers")
 }
 
 // consumerLimitOf is the consumer limit the stream named name has now.
@@ -286,7 +303,8 @@ func consumerLimitOf(ctx context.Context, c *Conn, name string) (int, error) {
 //
 // It fails when the server is too old for limit markers (before 2.11), which
 // it would otherwise ignore without a word. In a cluster the meta leader
-// answers, which is also the server that takes or refuses a stream config.
+// answers. The servers that hold the stream's replicas apply a config each for
+// itself, so one of another release can still refuse it (provisionStream).
 func consumerLimitFor(ctx context.Context, c *Conn) (int, error) {
 	var info *jetstream.AccountInfo
 

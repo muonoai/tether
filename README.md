@@ -306,7 +306,11 @@ Every node keeps one JetStream consumer on the log and one on the retained bucke
 A few things can still get in the way:
 
 - **Your NATS account's `max_consumers`.** If it's under 1,000,000, yours wins and Tether logs a warning at start. Leave room for tenants times nodes, plus the shared subscriptions and the sessions catching up. If the account's limits are set per replica tier, the readers and watches count against R1, and Tether only warns about the tier its streams are in.
-- **Changes while the cell runs.** Tether sets the limit when a node starts. If you upgrade NATS from before 2.14, or take a limit off the account, restart one Tether node afterwards. Until then the server's 1,000 applies.
+- **Changes while the cell runs.** Tether sets the limit when a node starts, so some changes to NATS need one Tether node restarted afterwards. Until then the server's 1,000 applies.
+  - *Taking a limit off the account:* restart a node after that.
+  - *Putting one on the account:* reload the servers' config, restart one Tether node, and only then restart any NATS server. In the other order nats-server 2.15 can report itself unhealthy on `/healthz` until a Tether node starts.
+  - *Upgrading NATS from before 2.14:* finish rolling out Tether first, then upgrade NATS, then restart a node. While 2.11 or early 2.12 servers and newer ones run side by side, this version starts and may log that it left a stream as it is, but an older Tether can fail to start.
+  - *Going back to NATS 2.11 or early 2.12:* the streams keep the limit they have. This version starts on them and an older Tether doesn't.
 - **Upgrading Tether.** A node that starts on an older Tether puts the 1,000 back until a newer one starts, so finish the rollout. Start a brand new cell with every node on the same version, since an older node can fail to start while a newer one is creating the streams.
 
 At the limit, a client whose tenant the node doesn't serve yet is refused with 0x88, server unavailable (0x03 on 3.1.1). Connected clients of the tenants already on the node keep getting their messages. A new shared subscription is refused though, and a session that comes back connects but doesn't get the messages it missed until there's room. The log says `a stream is at its consumer limit` at error level, at most once a minute, with the stream's name.

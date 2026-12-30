@@ -343,13 +343,26 @@ func TestBucketStreamMatchesKeyValue(t *testing.T) {
 
 // provisionJS stands in for a server that answers Provision differently from
 // the test's own. Each hook is optional: accountInfo replaces the account
-// info, and before runs ahead of a create or update and fails it by returning
-// an error.
+// info, before runs ahead of a create or update and fails it by returning an
+// error, after does the same once the test's server has taken it, and read
+// runs ahead of a stream read.
 type provisionJS struct {
 	jetstream.JetStream
 
 	accountInfo func() (*jetstream.AccountInfo, error)
 	before      func(jetstream.StreamConfig) error
+	after       func(jetstream.StreamConfig) error
+	read        func(name string) error
+}
+
+func (p *provisionJS) Stream(ctx context.Context, name string) (jetstream.Stream, error) {
+	if p.read != nil {
+		if err := p.read(name); err != nil {
+			return nil, err
+		}
+	}
+
+	return p.JetStream.Stream(ctx, name)
 }
 
 func (p *provisionJS) AccountInfo(ctx context.Context) (*jetstream.AccountInfo, error) {
@@ -367,7 +380,12 @@ func (p *provisionJS) CreateOrUpdateStream(ctx context.Context, sc jetstream.Str
 		}
 	}
 
-	return p.JetStream.CreateOrUpdateStream(ctx, sc)
+	st, err := p.JetStream.CreateOrUpdateStream(ctx, sc)
+	if err == nil && p.after != nil {
+		err = p.after(sc)
+	}
+
+	return st, err
 }
 
 // on is c with js in place of its JetStream.
@@ -390,11 +408,19 @@ func refuseLimitChange(t *testing.T, c *Conn) func(jetstream.StreamConfig) error
 	return func(sc jetstream.StreamConfig) error {
 		st, err := c.js.Stream(tctx(t, 10*time.Second), sc.Name)
 		if err == nil && st.CachedInfo().Config.MaxConsumers != sc.MaxConsumers {
-			return &jetstream.APIError{Code: 500, ErrorCode: codeInvalidConfig, Description: "stream configuration update can not change MaxConsumers"}
+			return fixedLimitErr()
 		}
 
 		return nil
 	}
+}
+
+func fixedLimitErr() error {
+	return &jetstream.APIError{Code: 500, ErrorCode: codeInvalidConfig, Description: "stream configuration update can not change MaxConsumers"}
+}
+
+func accountLimitErr() error {
+	return &jetstream.APIError{Code: 400, ErrorCode: jetstream.JSErrCodeMaximumConsumersLimit, Description: "maximum consumers limit reached"}
 }
 
 // nats-server 2.11 and early 2.12 refuse to change the consumer limit of an
@@ -438,6 +464,89 @@ func TestProvisionOnServerWithFixedConsumerLimit(t *testing.T) {
 				t.Errorf("logged an account limit %d times without one", n)
 			}
 		})
+	}
+}
+
+// While a NATS cluster is upgraded, a new server can take the limit and an old
+// one with a replica refuse it, and then no config suits both. The node starts
+// anyway, with the streams as they are, and says so.
+func TestProvisionWhileNATSIsUpgraded(t *testing.T) {
+	const have = 7 // a limit Provision never asks for
+
+	for _, tc := range []struct {
+		name  string
+		js    func(t *testing.T, c *Conn) *provisionJS
+		level int
+		want  int
+	}{
+		// The leader has the new limit, so the stream's own is no way out.
+		{"new leader, old replica", func(*testing.T, *Conn) *provisionJS {
+			return &provisionJS{after: func(jetstream.StreamConfig) error { return fixedLimitErr() }}
+		}, apiLevelConsumerLimit, streamMaxConsumers},
+		// Whatever this node asks for, some replica has another limit.
+		{"refused either way", func(*testing.T, *Conn) *provisionJS {
+			return &provisionJS{before: func(jetstream.StreamConfig) error { return fixedLimitErr() }}
+		}, apiLevelConsumerLimit, have},
+		// An account limit refuses the stream's own limit, and the server any other.
+		{"old leader under an account limit", func(t *testing.T, c *Conn) *provisionJS {
+			fixed := refuseLimitChange(t, c)
+
+			return &provisionJS{before: func(sc jetstream.StreamConfig) error {
+				if sc.MaxConsumers > 0 {
+					return accountLimitErr()
+				}
+
+				return fixed(sc)
+			}}
+		}, 1, have},
+		// The account refuses the new limit, and an old replica the fallback.
+		{"new leader under an account limit", func(t *testing.T, c *Conn) *provisionJS {
+			fixed := refuseLimitChange(t, c)
+
+			return &provisionJS{before: func(sc jetstream.StreamConfig) error {
+				if sc.MaxConsumers == streamMaxConsumers {
+					return accountLimitErr()
+				}
+
+				return fixed(sc)
+			}}
+		}, apiLevelConsumerLimit, have},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, cfg, logs := connectTo(t, clustertest.Start(t, 1))
+
+			if err := Provision(tctx(t, 30*time.Second), c, cfg, time.Hour); err != nil {
+				t.Fatal(err)
+			}
+
+			setMaxConsumers(t, c, cfg, have)
+
+			js := tc.js(t, c)
+			js.accountInfo = apiLevel(tc.level)
+
+			if err := Provision(tctx(t, 30*time.Second), js.on(c), cfg, time.Hour); err != nil {
+				t.Fatalf("a node cannot start while NATS is being upgraded: %v", err)
+			}
+
+			checkMaxConsumers(t, c, cfg, tc.want)
+
+			// The stream's own limit was taken in the last case, so there is
+			// nothing to restart a node for.
+			warned := logs.count("level=WARN", "starts with the stream as it is", "stream="+cfg.LogStream())
+			if want := tc.name != "new leader under an account limit"; (warned == 1) != want {
+				t.Errorf("the refusal was logged %d times, want it logged: %t", warned, want)
+			}
+		})
+	}
+}
+
+// The API level decides whether the streams get a limit.
+func TestConsumerLimitByAPILevel(t *testing.T) {
+	for level, want := range map[int]int{1: -1, 2: -1, 3: -1, 4: streamMaxConsumers, 5: streamMaxConsumers, 6: streamMaxConsumers} {
+		got, err := consumerLimitFor(t.Context(), &Conn{js: &provisionJS{accountInfo: apiLevel(level)}})
+		if err != nil || got != want {
+			t.Errorf("level %d: got %d, %v, want %d", level, got, err, want)
+		}
 	}
 }
 
@@ -494,8 +603,22 @@ func TestProvisionErrors(t *testing.T) {
 		})
 	}
 
+	// Without the stream's own limit there is nothing to try next.
+	t.Run("stream unreadable after a refused limit", func(t *testing.T) {
+		c, cfg, _ := connectTo(t, clustertest.Start(t, 1))
+		js := &provisionJS{
+			before: func(jetstream.StreamConfig) error { return fixedLimitErr() },
+			read:   func(string) error { return refused },
+		}
+
+		err := Provision(tctx(t, 30*time.Second), js.on(c), cfg, time.Hour)
+		if !errors.Is(err, refused) || !isFixedConsumerLimit(err) {
+			t.Fatalf("want both errors, got %v", err)
+		}
+	})
+
 	// The limit is not what makes this one invalid, so trying the stream's own
-	// limit would only send the same config again.
+	// limit would be no use, and starting anyway would hide a real mistake.
 	t.Run("config invalid for another reason", func(t *testing.T) {
 		c, cfg, _ := connectTo(t, clustertest.Start(t, 1))
 
@@ -520,8 +643,6 @@ func TestProvisionErrors(t *testing.T) {
 // nobody answers it, the ones after a refusal included, and a create that
 // loses to a node asking for another config is sent again as an update.
 func TestProvisionRetries(t *testing.T) {
-	limitErr := &jetstream.APIError{Code: 400, ErrorCode: jetstream.JSErrCodeMaximumConsumersLimit, Description: "maximum consumers limit reached"}
-
 	t.Run("account info", func(t *testing.T) {
 		c, cfg, _ := connectTo(t, clustertest.Start(t, 1))
 		tries := 0
@@ -545,7 +666,7 @@ func TestProvisionRetries(t *testing.T) {
 		dropped := false
 		js := &provisionJS{before: func(sc jetstream.StreamConfig) error {
 			if sc.MaxConsumers != -1 {
-				return limitErr
+				return accountLimitErr()
 			}
 
 			if !dropped {
@@ -562,6 +683,46 @@ func TestProvisionRetries(t *testing.T) {
 		}
 
 		checkMaxConsumers(t, c, cfg, -1)
+	})
+
+	t.Run("after a refused limit", func(t *testing.T) {
+		c, cfg, logs := connectTo(t, clustertest.Start(t, 1))
+
+		if err := Provision(tctx(t, 30*time.Second), c, cfg, time.Hour); err != nil {
+			t.Fatal(err)
+		}
+
+		setMaxConsumers(t, c, cfg, -1)
+
+		reads, writes := map[string]int{}, map[string]int{}
+		js := &provisionJS{
+			read: func(name string) error {
+				if reads[name]++; reads[name] == 1 {
+					return context.DeadlineExceeded
+				}
+
+				return nil
+			},
+			before: func(sc jetstream.StreamConfig) error {
+				if sc.MaxConsumers != -1 {
+					return fixedLimitErr()
+				}
+
+				if writes[sc.Name]++; writes[sc.Name] == 1 {
+					return context.DeadlineExceeded
+				}
+
+				return nil
+			},
+		}
+
+		if err := Provision(tctx(t, 30*time.Second), js.on(c), cfg, time.Hour); err != nil {
+			t.Fatal(err)
+		}
+
+		if n := logs.count("starts with the stream as it is"); n != 0 {
+			t.Errorf("gave up on %d streams that took their own limit", n)
+		}
 	})
 
 	t.Run("name in use", func(t *testing.T) {
@@ -591,10 +752,19 @@ func TestProvisionRetries(t *testing.T) {
 
 	t.Run("name in use until ctx ends", func(t *testing.T) {
 		c, cfg, _ := connectTo(t, clustertest.Start(t, 1))
-		js := &provisionJS{before: func(jetstream.StreamConfig) error { return jetstream.ErrStreamNameAlreadyInUse }}
+		tries := 0
+		js := &provisionJS{before: func(jetstream.StreamConfig) error {
+			tries++
+
+			return jetstream.ErrStreamNameAlreadyInUse
+		}}
 
 		if err := Provision(tctx(t, time.Second), js.on(c), cfg, time.Hour); !errors.Is(err, jetstream.ErrStreamNameAlreadyInUse) {
 			t.Fatalf("want ErrStreamNameAlreadyInUse, got %v", err)
+		}
+
+		if limit := int(time.Second/retryGap) + 1; tries < 2 || tries > limit {
+			t.Errorf("tried %d times in a second, want 2 to %d", tries, limit)
 		}
 	})
 }
