@@ -95,8 +95,10 @@ linters:
 
   exclusions:
     # spikes/ holds throwaway modules with their own go.mod. They never ship.
+    # internal/mochi/ is a patched copy of mochi-mqtt, kept close to upstream.
     paths:
       - spikes/
+      - internal/mochi/
     presets:
       - comments
       - std-error-handling

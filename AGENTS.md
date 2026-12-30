@@ -33,6 +33,7 @@ CI is `.github/workflows/ci.yml`. It calls the shared `xraph/workflows` `go-ci.y
 
 The root package is `tether`: the version and the sentinel errors. The rest follows relay and keysmith:
 
+- `internal/mochi/`: a patched copy of mochi-mqtt v2.7.9's server package. Import it, not `github.com/mochi-mqtt/server/v2` itself, wherever the server, its clients or its hooks are used; mochi's `packets`, `system`, `listeners` and `hooks/storage` packages still come from upstream. Every change is listed in its README, and a new one goes there too.
 - `broker/`: the mochi server, the Tether hook (tenancy, ACL, limits, session expiry), admin operations and the reactions to key and role changes.
 - `api/`: the admin REST API and the device HTTP publish endpoint.
 - `auth/`: keysmith device keys, authsome JWTs, client certificates and the chain between them.

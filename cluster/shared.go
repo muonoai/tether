@@ -424,8 +424,13 @@ func (g *sharedGroup) stop() {
 	}
 }
 
-// consumer creates the group's durable consumer, or opens it with the same
-// configuration when another node made it first.
+// consumer opens the group's durable consumer, or creates it when no node has
+// yet. Its start is a sequence, the one after the log's last message when
+// this call looked, and not DeliverNew: JetStream answers a create it is
+// already working on at once, before the consumer has a leader, and it is the
+// leader that settles where "new" starts. A create sent again because the
+// first went unanswered, or by a second node, then let Join return early, and
+// what was published until the leader came was never the group's.
 func (g *sharedGroup) consumer(ctx context.Context) (jetstream.Consumer, error) {
 	s := g.s
 
@@ -442,7 +447,7 @@ func (g *sharedGroup) consumer(ctx context.Context) (jetstream.Consumer, error) 
 	cfg := jetstream.ConsumerConfig{
 		Durable:           g.name,
 		FilterSubject:     subject.LogFilter(g.key.tenant, g.key.filter),
-		DeliverPolicy:     jetstream.DeliverNewPolicy,
+		DeliverPolicy:     jetstream.DeliverByStartSequencePolicy,
 		AckPolicy:         jetstream.AckExplicitPolicy,
 		AckWait:           s.ackWait,
 		MaxAckPending:     sharedMaxAckPending,
@@ -450,14 +455,39 @@ func (g *sharedGroup) consumer(ctx context.Context) (jetstream.Consumer, error) 
 		InactiveThreshold: inactive,
 	}
 
-	// The create goes unanswered while the stream, or the durable made by
-	// another node a moment ago, elects a leader. Sending the same config
-	// again is harmless: it opens the durable the first one made.
+	// The requests go unanswered while the stream, or the durable made by
+	// another node a moment ago, elects a leader. A create nobody answered may
+	// have been done all the same: the next attempt opens what it made.
 	var cons jetstream.Consumer
 
 	err = retryUnanswered(ctx, func(actx context.Context) error {
 		var cerr error
-		cons, cerr = st.CreateOrUpdateConsumer(actx, cfg)
+
+		cons, cerr = g.openConsumer(actx, st, cfg)
+		if !errors.Is(cerr, jetstream.ErrConsumerNotFound) {
+			return cerr
+		}
+
+		// A handle of its own: st is shared, and its info is old.
+		now, cerr := s.c.js.Stream(actx, s.log.name)
+		if cerr != nil {
+			return cerr
+		}
+
+		cfg.OptStartSeq = now.CachedInfo().State.LastSeq + 1
+
+		cons, cerr = st.CreateConsumer(actx, cfg)
+		if errors.Is(cerr, jetstream.ErrConsumerExists) {
+			// Another node made it since. Its start is no later than what
+			// this node may promise: it was there before Join returns.
+			cons, cerr = g.openConsumer(actx, st, cfg)
+
+			// JetStream refuses a second create while it still works on the
+			// first, but answers "not found" until that one is done.
+			if errors.Is(cerr, jetstream.ErrConsumerNotFound) {
+				return fmt.Errorf("another node is creating %s: %w", g.name, nats.ErrTimeout)
+			}
+		}
 
 		return cerr
 	})
@@ -466,6 +496,25 @@ func (g *sharedGroup) consumer(ctx context.Context) (jetstream.Consumer, error) 
 	}
 
 	return cons, nil
+}
+
+// openConsumer opens the group's durable, whose start cannot be changed, and
+// brings the rest of its configuration to cfg's.
+func (g *sharedGroup) openConsumer(ctx context.Context, st jetstream.Stream, cfg jetstream.ConsumerConfig) (jetstream.Consumer, error) {
+	cons, err := st.Consumer(ctx, g.name)
+	if err != nil {
+		return nil, err
+	}
+
+	have := cons.CachedInfo().Config
+	if have.AckWait == cfg.AckWait && have.MaxAckPending == cfg.MaxAckPending &&
+		have.MaxDeliver == cfg.MaxDeliver && have.InactiveThreshold == cfg.InactiveThreshold {
+		return cons, nil
+	}
+
+	cfg.DeliverPolicy, cfg.OptStartSeq = have.DeliverPolicy, have.OptStartSeq
+
+	return st.UpdateConsumer(ctx, cfg)
 }
 
 // offer hands m to one member of the group on this node, starting with the

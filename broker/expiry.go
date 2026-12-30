@@ -3,7 +3,7 @@ package broker
 import (
 	"log/slog"
 
-	mqtt "github.com/mochi-mqtt/server/v2"
+	mqtt "github.com/muonoai/tether/internal/mochi"
 )
 
 // sessionSweepInterval is how often expireSessions runs, the same pace as

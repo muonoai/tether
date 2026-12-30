@@ -15,6 +15,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/muonoai/tether/cluster/clustertest"
+	"github.com/muonoai/tether/internal/chaos"
 	"github.com/muonoai/tether/subject"
 )
 
@@ -24,14 +25,16 @@ const errCodeConsumerOffline jetstream.ErrorCode = 10119
 // leaderKillCell is a three-server cell set up for the chaos finding CHAOS-2:
 // node is a node whose own NATS server leads the log stream (its connection
 // goes to that server first and fails over to the others), and app appends
-// through the other two. Killing the leader makes node reconnect at once and
-// its ordered consumers recreate themselves.
+// through the other two. Killing the leader makes node reconnect and its
+// ordered consumers recreate themselves. node reaches every server through a
+// proxy, so the test decides when it reconnects (cutNode, healNode).
 type leaderKillCell struct {
 	cl         *clustertest.Cluster
 	cfg        Config
 	leader     int    // the index of the stream leader's server
 	leaderName string // its server name
 	node, app  *Conn
+	proxies    []*chaos.Proxy // node's way to each server
 }
 
 func startLeaderKillCell(t *testing.T) *leaderKillCell {
@@ -142,30 +145,73 @@ func startLeaderKillCell(t *testing.T) *leaderKillCell {
 		t.Fatalf("no server named %s", logLeader)
 	}
 
-	others := make([]string, 0, 2)
+	proxies := make([]*chaos.Proxy, len(urls))
+	nodeURLs, others := make([]string, 1, len(urls)), make([]string, 0, 2)
 
 	for i, u := range urls {
-		if i != leader {
-			others = append(others, u)
+		p, err := chaos.NewProxy(strings.TrimPrefix(u, "nats://"))
+		if err != nil {
+			t.Fatal(err)
 		}
+
+		t.Cleanup(p.Close)
+
+		proxies[i] = p
+
+		if i == leader {
+			nodeURLs[0] = "nats://" + p.Addr()
+
+			continue
+		}
+
+		nodeURLs = append(nodeURLs, "nats://"+p.Addr())
+		others = append(others, u)
 	}
 
 	return &leaderKillCell{
 		cl: cl, cfg: cfg, leader: leader, leaderName: logLeader,
-		node: connect("n1", append([]string{urls[leader]}, others...)),
-		app:  connect("n2", others),
+		node:    connect("n1", nodeURLs),
+		app:     connect("n2", others),
+		proxies: proxies,
 	}
 }
 
-// pinNextReset places the consumer an ordered consumer will create at its
-// next reset on the stream leader's server, before that server dies, the way
-// the meta layer placed it in the chaos run (it created it 4 ms after the
-// kill, before it knew the server was gone). cur is the ordered consumer's
-// current server consumer name ("<prefix>_<serial>"), cfg the configuration
-// nats.go will ask for. It returns the pinned name.
-func (lk *leaderKillCell) pinNextReset(t *testing.T, stream, cur string, cfg jetstream.ConsumerConfig) string {
+// cutNode drops node's connection and refuses every new one until healNode.
+func (lk *leaderKillCell) cutNode(t *testing.T) {
 	t.Helper()
 
+	for _, p := range lk.proxies {
+		p.SetMode(chaos.Both, chaos.Reset)
+	}
+
+	eventually(t, 10*time.Second, "the node to lose NATS", func() bool { return !lk.node.nc.IsConnected() })
+}
+
+// healNode lets node connect again.
+func (lk *leaderKillCell) healNode() {
+	for _, p := range lk.proxies {
+		p.SetMode(chaos.Both, chaos.Pass)
+	}
+}
+
+// pinNextReset places the consumer that node's ordered consumer cons will
+// create at its next reset on the stream leader's server, before that server
+// dies, the way the meta layer placed it in the chaos run (it created it 4 ms
+// after the kill, before it knew the server was gone). cfg is the
+// configuration nats.go will ask for. It returns the pinned name.
+//
+// It cuts node off first, and only kill lets it back. A node that is connected
+// can reset at any moment: a server that shuts down may close its clients
+// before its JetStream (nats-server 2.15.4 does), so the node is on another
+// server within milliseconds and its create reaches the pinned consumer while
+// that still answers. The reset then succeeds, the one after it asks for the
+// next name, which nothing pinned, and the offline consumer is never met.
+func (lk *leaderKillCell) pinNextReset(t *testing.T, stream string, cons jetstream.Consumer, cfg jetstream.ConsumerConfig) string {
+	t.Helper()
+
+	lk.cutNode(t)
+
+	cur := cons.CachedInfo().Name // "<prefix>_<serial>"
 	i := strings.LastIndexByte(cur, '_')
 	serial, err := strconv.Atoi(cur[i+1:])
 
@@ -201,20 +247,31 @@ func (lk *leaderKillCell) pinNextReset(t *testing.T, stream, cur string, cfg jet
 	return ""
 }
 
-// kill stops the leader's server and checks the pinned consumer now answers
-// "consumer is offline" (10119), the shape the chaos run found.
+// kill stops the leader's server, checks the pinned consumer now answers
+// "consumer is offline" (10119), the shape the chaos run found, and then lets
+// node reconnect, so its reset meets that answer.
 func (lk *leaderKillCell) kill(t *testing.T, stream, pinned string) {
 	t.Helper()
 
 	lk.cl.Stop(lk.leader)
 
+	var last error
+
+	defer func() {
+		if t.Failed() {
+			t.Logf("the last look at the pinned consumer %s gave: %v", pinned, last)
+		}
+	}()
+
 	eventually(t, 20*time.Second, "the pinned consumer to be offline", func() bool {
-		_, err := lk.app.js.Consumer(tctx(t, 5*time.Second), stream, pinned)
+		_, last = lk.app.js.Consumer(tctx(t, 5*time.Second), stream, pinned)
 
 		var apiErr *jetstream.APIError
 
-		return errors.As(err, &apiErr) && apiErr.ErrorCode == errCodeConsumerOffline
+		return errors.As(last, &apiErr) && apiErr.ErrorCode == errCodeConsumerOffline
 	})
+
+	lk.healNode()
 }
 
 // readerConfig is the configuration nats.go asks for when it resets a log
@@ -332,7 +389,7 @@ func TestReaderEndsOnOfflineConsumerAndResumes(t *testing.T) {
 
 	col.waitFor(t, len(before))
 
-	pinned := lk.pinNextReset(t, lk.cfg.LogStream(), r.cons.CachedInfo().Name, readerConfig(testTenant, before[len(before)-1]))
+	pinned := lk.pinNextReset(t, lk.cfg.LogStream(), r.cons, readerConfig(testTenant, before[len(before)-1]))
 	killed := time.Now()
 
 	lk.kill(t, lk.cfg.LogStream(), pinned)
@@ -407,20 +464,26 @@ func TestStallWatchEndsReaderStuckInResetLoop(t *testing.T) {
 
 	col.waitFor(t, len(before))
 
-	pinned := lk.pinNextReset(t, lk.cfg.LogStream(), r.cons.CachedInfo().Name, readerConfig(testTenant, before[len(before)-1]))
-	killed := time.Now()
+	cut := time.Now()
+	pinned := lk.pinNextReset(t, lk.cfg.LogStream(), r.cons, readerConfig(testTenant, before[len(before)-1]))
 
 	lk.kill(t, lk.cfg.LogStream(), pinned)
 
+	healed := time.Now()
 	after := appendDuring(t, app, 30)
 	appended := time.Now()
 
 	select {
 	case <-r.Done():
 		// The watch needs stallAfter of silence after the last delivery,
-		// which came before the kill; the reset loop gives up much later.
-		if quiet := time.Since(killed); quiet < stallAfter-time.Second || quiet >= resetsLast {
-			t.Fatalf("the reader ended %s after the kill, outside [%s, %s); not the watch", quiet, stallAfter-time.Second, resetsLast)
+		// which came just before the cut; the reset loop starts once the node
+		// is back and gives up much later.
+		if quiet := time.Since(cut); quiet < stallAfter-time.Second {
+			t.Fatalf("the reader ended %s after the node was cut off, want at least %s; not the watch", quiet, stallAfter-time.Second)
+		}
+
+		if back := time.Since(healed); back >= resetsLast {
+			t.Fatalf("the reader ended %s after the node was let back, want less than %s; not the watch", back, resetsLast)
 		}
 	case <-time.After(stallAfter + 20*time.Second):
 		t.Fatalf("the stall watch did not end the reader; it delivered %d of %d", len(col.snapshot()), len(before)+len(after))
@@ -435,7 +498,7 @@ func TestStallWatchEndsReaderStuckInResetLoop(t *testing.T) {
 		t.Fatalf("position %d, want %d", r.Position(), before[len(before)-1])
 	}
 
-	t.Logf("stalled reader ended %s after the kill, %s after the appends", time.Since(killed).Round(time.Millisecond), time.Since(appended).Round(time.Millisecond))
+	t.Logf("stalled reader ended %s after the node was let back, %s after the appends", time.Since(healed).Round(time.Millisecond), time.Since(appended).Round(time.Millisecond))
 
 	r2, err := node.Reader(testTenant, r.Position()+1, col.fn)
 	if err != nil {
@@ -518,7 +581,7 @@ func TestControlReplacesConsumerOnOfflineReset(t *testing.T) {
 	run := bus.run
 	bus.mu.Unlock()
 
-	pinned := lk.pinNextReset(t, lk.cfg.ControlStream(), run.cons.CachedInfo().Name, jetstream.ConsumerConfig{
+	pinned := lk.pinNextReset(t, lk.cfg.ControlStream(), run.cons, jetstream.ConsumerConfig{
 		DeliverPolicy:     jetstream.DeliverByStartSequencePolicy,
 		OptStartSeq:       run.last.Load() + 1,
 		AckPolicy:         jetstream.AckNonePolicy,
@@ -547,7 +610,7 @@ func TestControlReplacesConsumerOnOfflineReset(t *testing.T) {
 	bus.mu.Unlock()
 
 	if !replaced {
-		t.Fatal("the bus still runs its first consumer")
+		t.Fatalf("the bus still runs its first consumer, now %s; its reset should have met %s, which is offline", run.cons.CachedInfo().Name, pinned)
 	}
 }
 
