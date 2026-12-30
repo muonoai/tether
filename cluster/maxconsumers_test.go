@@ -329,6 +329,79 @@ func TestBucketStreamMatchesKeyValue(t *testing.T) {
 	}
 }
 
+// provisionJS answers AccountInfo itself when info or infoErr is set, and
+// refuses the stream named refuse with refuseErr.
+type provisionJS struct {
+	jetstream.JetStream
+
+	info      *jetstream.AccountInfo
+	infoErr   error
+	refuse    string
+	refuseErr error
+}
+
+func (p *provisionJS) AccountInfo(ctx context.Context) (*jetstream.AccountInfo, error) {
+	if p.info != nil || p.infoErr != nil {
+		return p.info, p.infoErr
+	}
+
+	return p.JetStream.AccountInfo(ctx)
+}
+
+func (p *provisionJS) CreateOrUpdateStream(ctx context.Context, sc jetstream.StreamConfig) (jetstream.Stream, error) {
+	if sc.Name == p.refuse {
+		return nil, p.refuseErr
+	}
+
+	return p.JetStream.CreateOrUpdateStream(ctx, sc)
+}
+
+// Provision asks for limit markers itself since it stopped making its buckets
+// through nats.go, which checked that the server knows them. One that does not
+// ignores the setting, so Provision has to fail before it makes a bucket, and
+// a bucket the server refuses for any reason but the consumer limit has to
+// fail it too.
+func TestProvisionBucketErrors(t *testing.T) {
+	refused := &jetstream.APIError{Code: 500, ErrorCode: 10052, Description: "refused"}
+	sessions := func(cfg Config) string { return kvStreamPrefix + cfg.SessionsBucket() }
+
+	for _, tc := range []struct {
+		name string
+		js   func(Config) *provisionJS
+		want error
+	}{
+		{"server before limit markers", func(Config) *provisionJS {
+			return &provisionJS{info: &jetstream.AccountInfo{}}
+		}, jetstream.ErrLimitMarkerTTLNotSupported},
+		{"account info refused", func(Config) *provisionJS {
+			return &provisionJS{infoErr: jetstream.ErrJetStreamNotEnabledForAccount}
+		}, jetstream.ErrJetStreamNotEnabledForAccount},
+		{"bucket refused", func(cfg Config) *provisionJS {
+			return &provisionJS{refuse: sessions(cfg), refuseErr: refused}
+		}, refused},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, cfg, logs := connectTo(t, clustertest.Start(t, 1))
+
+			js := tc.js(cfg)
+			js.JetStream = c.js
+
+			err := Provision(tctx(t, 30*time.Second), &Conn{nc: c.nc, js: js, logger: c.logger, replicas: 1}, cfg, time.Hour)
+			if !errors.Is(err, tc.want) {
+				t.Fatalf("want %v, got %v", tc.want, err)
+			}
+
+			if _, err := c.js.Stream(tctx(t, 10*time.Second), sessions(cfg)); !errors.Is(err, jetstream.ErrStreamNotFound) {
+				t.Errorf("the sessions bucket was made anyway: %v", err)
+			}
+
+			if n := logs.count("NATS account limits"); n != 0 {
+				t.Errorf("logged an account limit %d times for another error", n)
+			}
+		})
+	}
+}
+
 func streamConfig(t *testing.T, c *Conn, name string) jetstream.StreamConfig {
 	t.Helper()
 
