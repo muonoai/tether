@@ -44,22 +44,18 @@ var (
 	ErrConsumerLimit = errors.New("tether/cluster: stream is at its consumer limit")
 )
 
-// codeMaxConsumers is nats-server's JSMaximumConsumersLimitErr (10026).
-// nats.go has no exported constant for it.
-const codeMaxConsumers = 10026
-
 // isConsumerLimit reports whether err is JetStream error 10026. KV watches
 // make their consumer through nats.go's older API, which has an error type of
 // its own.
 func isConsumerLimit(err error) bool {
 	var api *jetstream.APIError
 	if errors.As(err, &api) {
-		return api.ErrorCode == codeMaxConsumers
+		return api.ErrorCode == jetstream.JSErrCodeMaximumConsumersLimit
 	}
 
 	var old *nats.APIError
 
-	return errors.As(err, &old) && old.ErrorCode == codeMaxConsumers
+	return errors.As(err, &old) && old.ErrorCode == nats.ErrorCode(jetstream.JSErrCodeMaximumConsumersLimit)
 }
 
 // consumerLimitLogEvery is how often a node logs that a stream is at its

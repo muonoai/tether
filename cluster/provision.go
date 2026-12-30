@@ -32,6 +32,14 @@ const (
 	// far above what a cell reaches: at the limit every new tenant is refused,
 	// whoever used the consumers up, so it is no use as a quota.
 	streamMaxConsumers = 1_000_000
+
+	// JetStream API levels, which a server reports in its account info.
+	apiLevelLimitMarkers  = 1 // nats-server 2.11: limit markers
+	apiLevelConsumerLimit = 4 // nats-server 2.14: max_consumers can change on an existing stream in every release
+
+	// codeInvalidConfig is nats-server's JSStreamInvalidConfigF. nats.go has
+	// no exported constant for it.
+	codeInvalidConfig jetstream.ErrorCode = 10052
 )
 
 // Provision creates the cell's streams and buckets, or updates them to the
@@ -51,9 +59,11 @@ const (
 //     messages has nothing left to say.
 //
 // Every one gets a consumer limit of streamMaxConsumers, also one an earlier
-// release made without a limit: JetStream takes the change on an existing
-// stream, consumers and all. A NATS account that allows fewer consumers per
-// stream refuses that, and then the stream is left without a limit of its own,
+// release made without a limit: from nats-server 2.14 on, JetStream takes the
+// change on an existing stream, consumers and all. Older servers have no
+// default limit and may refuse the change, so there the streams go without one
+// (consumerLimitFor). A NATS account that allows fewer consumers per stream
+// refuses the limit too, and then the stream is left without one of its own,
 // so the account's applies, and Provision logs it at Warn.
 //
 // Every one gets c.Replicas() replicas, except that with automatic replicas
@@ -76,6 +86,11 @@ func Provision(ctx context.Context, c *Conn, cfg Config, maxSessionExpiry time.D
 		return fmt.Errorf("cluster: provision: negative session expiry %s", maxSessionExpiry)
 	}
 
+	limit, err := consumerLimitFor(ctx, c)
+	if err != nil {
+		return fmt.Errorf("cluster: provision: %w", err)
+	}
+
 	replicas := c.replicas
 
 	streams := []jetstream.StreamConfig{
@@ -88,7 +103,7 @@ func Provision(ctx context.Context, c *Conn, cfg Config, maxSessionExpiry time.D
 			Replicas:     replicas,
 			MaxAge:       maxSessionExpiry,
 			Duplicates:   logDuplicateWindow,
-			MaxConsumers: streamMaxConsumers,
+			MaxConsumers: limit,
 		},
 		{
 			Name:         cfg.ControlStream(),
@@ -98,7 +113,7 @@ func Provision(ctx context.Context, c *Conn, cfg Config, maxSessionExpiry time.D
 			Retention:    jetstream.LimitsPolicy,
 			Replicas:     replicas,
 			MaxAge:       controlMaxAge,
-			MaxConsumers: streamMaxConsumers,
+			MaxConsumers: limit,
 		},
 	}
 
@@ -115,10 +130,6 @@ func Provision(ctx context.Context, c *Conn, cfg Config, maxSessionExpiry time.D
 		if err := provisionStream(ctx, c, sc); err != nil {
 			return fmt.Errorf("cluster: provision stream %s: %w", sc.Name, err)
 		}
-	}
-
-	if err := checkLimitMarkers(ctx, c); err != nil {
-		return fmt.Errorf("cluster: provision buckets: %w", err)
 	}
 
 	buckets := []jetstream.KeyValueConfig{
@@ -173,7 +184,7 @@ func Provision(ctx context.Context, c *Conn, cfg Config, maxSessionExpiry time.D
 	}
 
 	for _, bc := range buckets {
-		if err := provisionStream(ctx, c, bucketStream(bc)); err != nil {
+		if err := provisionStream(ctx, c, bucketStream(bc, limit)); err != nil {
 			return fmt.Errorf("cluster: provision bucket %s: %w", bc.Bucket, err)
 		}
 	}
@@ -181,33 +192,102 @@ func Provision(ctx context.Context, c *Conn, cfg Config, maxSessionExpiry time.D
 	return nil
 }
 
-// provisionStream creates the stream sc describes, or updates it. An account
-// whose own consumer limit is under sc's refuses the config as over the limit;
-// the stream then goes without one, which leaves the account's in charge.
+// provisionStream creates the stream sc describes, or updates it. Two answers
+// change what it asks for:
+//
+//   - An account whose own consumer limit is under sc's refuses the config as
+//     over the limit. The stream then goes without one, which leaves the
+//     account's in charge.
+//   - A server that cannot change the consumer limit of an existing stream
+//     (2.11, early 2.12) refuses the config as invalid. The stream then keeps the
+//     limit it has. consumerLimitFor avoids asking for that, but the servers
+//     of a NATS cluster that is being upgraded take turns to answer.
+//
+// A node of another release that creates the same stream at the same time asks
+// for a different config, and the server tells the later one that the name is
+// in use. The stream exists by then, so the next attempt updates it.
 func provisionStream(ctx context.Context, c *Conn, sc jetstream.StreamConfig) error {
-	apply := func(ctx context.Context) error {
-		_, err := c.js.CreateOrUpdateStream(ctx, sc)
+	apply := func() error {
+		for {
+			err := retryUnanswered(ctx, func(ctx context.Context) error {
+				_, err := c.js.CreateOrUpdateStream(ctx, sc)
 
-		return err
+				return err
+			})
+			if !errors.Is(err, jetstream.ErrStreamNameAlreadyInUse) {
+				return err
+			}
+
+			select {
+			case <-ctx.Done():
+				return err
+			case <-time.After(retryGap):
+			}
+		}
 	}
 
-	err := retryUnanswered(ctx, apply)
-	if !isConsumerLimit(err) {
-		return err
+	err := apply()
+
+	if isConsumerLimit(err) {
+		c.logger.Warn("cluster: the NATS account limits the consumers of a stream; the cell needs one per tenant and node on it, "+
+			"and refuses new tenants at the limit: raise the account's max_consumers if that is too low",
+			"stream", sc.Name, "wanted", sc.MaxConsumers)
+
+		sc.MaxConsumers = -1
+		err = apply()
 	}
 
-	c.logger.Warn("cluster: the NATS account limits the consumers of a stream; the cell needs one per tenant and node on it, "+
-		"and refuses new tenants at the limit: raise the account's max_consumers if that is too low",
-		"stream", sc.Name, "wanted", sc.MaxConsumers)
+	if isInvalidConfig(err) {
+		have, readErr := consumerLimitOf(ctx, c, sc.Name)
+		if readErr != nil || have == sc.MaxConsumers {
+			return err
+		}
 
-	sc.MaxConsumers = -1
+		sc.MaxConsumers = have
 
-	return retryUnanswered(ctx, apply)
+		return apply()
+	}
+
+	return err
 }
 
-// checkLimitMarkers fails when the server is too old for limit markers
-// (before 2.11), which it would otherwise ignore without a word.
-func checkLimitMarkers(ctx context.Context, c *Conn) error {
+// isInvalidConfig reports whether err is JetStream's refusal of a stream
+// config (10052).
+func isInvalidConfig(err error) bool {
+	var api *jetstream.APIError
+
+	return errors.As(err, &api) && api.ErrorCode == codeInvalidConfig
+}
+
+// consumerLimitOf is the consumer limit the stream named name has now.
+func consumerLimitOf(ctx context.Context, c *Conn, name string) (int, error) {
+	var limit int
+
+	err := retryUnanswered(ctx, func(ctx context.Context) error {
+		st, err := c.js.Stream(ctx, name)
+		if err != nil {
+			return err
+		}
+
+		limit = st.CachedInfo().Config.MaxConsumers
+
+		return nil
+	})
+
+	return limit, err
+}
+
+// consumerLimitFor is the consumer limit Provision gives the cell's streams on
+// the server the node is on: streamMaxConsumers, or none (-1) before 2.14. A
+// server that old has no default limit to get past, and 2.11 and early 2.12
+// cannot change the limit of an existing stream, so one set there could not be
+// taken back: a node of an earlier release would fail to start on the cell,
+// and so would the streams themselves under an account limit added later.
+//
+// It fails when the server is too old for limit markers (before 2.11), which
+// it would otherwise ignore without a word. In a cluster the meta leader
+// answers, which is also the server that takes or refuses a stream config.
+func consumerLimitFor(ctx context.Context, c *Conn) (int, error) {
 	var info *jetstream.AccountInfo
 
 	err := retryUnanswered(ctx, func(ctx context.Context) error {
@@ -218,14 +298,17 @@ func checkLimitMarkers(ctx context.Context, c *Conn) error {
 		return err
 	})
 	if err != nil {
-		return err
+		return 0, err
 	}
 
-	if info.API.Level < 1 {
-		return jetstream.ErrLimitMarkerTTLNotSupported
+	switch {
+	case info.API.Level < apiLevelLimitMarkers:
+		return 0, jetstream.ErrLimitMarkerTTLNotSupported
+	case info.API.Level < apiLevelConsumerLimit:
+		return -1, nil
+	default:
+		return streamMaxConsumers, nil
 	}
-
-	return nil
 }
 
 // bucketStream is the stream behind the bucket bc describes: what nats.go's
@@ -234,7 +317,7 @@ func checkLimitMarkers(ctx context.Context, c *Conn) error {
 // would drop it to the server's default for a moment every time a node of a
 // running cell starts. Only the fields Provision uses are translated
 // (TestBucketStreamMatchesKeyValue compares the two).
-func bucketStream(bc jetstream.KeyValueConfig) jetstream.StreamConfig {
+func bucketStream(bc jetstream.KeyValueConfig, limit int) jetstream.StreamConfig {
 	return jetstream.StreamConfig{
 		Name:                   kvStreamPrefix + bc.Bucket,
 		Description:            bc.Description,
@@ -246,7 +329,7 @@ func bucketStream(bc jetstream.KeyValueConfig) jetstream.StreamConfig {
 		MaxMsgs:                -1,
 		MaxBytes:               -1,
 		MaxMsgSize:             -1,
-		MaxConsumers:           streamMaxConsumers,
+		MaxConsumers:           limit,
 		Duplicates:             2 * time.Minute, // the server's own default
 		Discard:                jetstream.DiscardNew,
 		AllowRollup:            true,
