@@ -179,6 +179,10 @@ func (l *Log) wrapErr(op string, err error) error {
 		return wrapTooLarge(op, err)
 	}
 
+	if isConsumerLimit(err) {
+		return l.c.consumerLimit(op, l.name, err)
+	}
+
 	if isUnavailable(err) {
 		return fmt.Errorf("cluster: %s: %w: %w", op, ErrUnavailable, err)
 	}

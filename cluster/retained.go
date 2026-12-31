@@ -102,6 +102,10 @@ func (r *Retained) wrapErr(op string, err error) error {
 		return wrapTooLarge(op, err)
 	}
 
+	if isConsumerLimit(err) {
+		return r.c.consumerLimit(op, kvStreamPrefix+r.bucket, err)
+	}
+
 	if isUnavailable(err) {
 		return fmt.Errorf("cluster: %s: %w: %w", op, ErrUnavailable, err)
 	}
